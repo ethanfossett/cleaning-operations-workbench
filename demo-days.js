@@ -118,6 +118,6 @@ export function seedWorkbenchDays(repo) {
     label: 'Sample job image',
     notes: 'Fictional placeholder for testing the job file workflow.',
     type: 'image/png',
-    bytes: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aU1sAAAAASUVORK5CYII=', 'base64'),
+    bytes: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAQklEQVR4nGNQrEjAih5+eIkVkaqeYdSCUQuGgAXUMgiX+lELRi0YChZQyyBc6kctGLVgKFhALYNwqR+1YNSCIWABAH8EZmoSA+IoAAAAAElFTkSuQmCC', 'base64'),
   }, 'Sample dispatcher');
 }

@@ -83,7 +83,7 @@ test('dispatch sees a callout, moves the job, and manages its private image', as
     assert.match(await (await send(saved.headers.get('location'), dispatch)).text(), /Demo call first to confirm access/);
 
     const filePage = target + '/files';
-    const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aU1sAAAAASUVORK5CYII=', 'base64');
+    const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAQklEQVR4nGNQrEjAih5+eIkVkaqeYdSCUQuGgAXUMgiX+lELRi0YChZQyyBc6kctGLVgKFhALYNwqR+1YNSCIWABAH8EZmoSA+IoAAAAAElFTkSuQmCC', 'base64');
     function data(bytes = image) {
       const fields = new FormData();
       fields.set('label', 'Sample illustration');
