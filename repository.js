@@ -1,3 +1,5 @@
+import { openSiteAreas } from './site-areas.js';
+import { openIntake, readIntake } from './intake.js';
 import { openJobFiles } from './job-files.js';
 import { openCatalog } from './catalog.js';
 import { openTerritory } from './territory.js';
@@ -132,6 +134,8 @@ export function openRepository(file, { now = () => new Date() } = {}) {
   const territory = openTerritory(db);
   const catalog = openCatalog(db);
   const jobFiles = openJobFiles(db);
+  const intake = openIntake(db);
+  const siteAreas = openSiteAreas(db);
 
   db.exec(`
     CREATE TABLE IF NOT EXISTS recurring_plans (
@@ -324,6 +328,38 @@ export function openRepository(file, { now = () => new Date() } = {}) {
     db.prepare('INSERT INTO revision_expirations VALUES (?, ?, ?)').run(id, revision, expirationFor(issuedAt));
   }
 
+  function createDraft(customerId, fields) {
+    const title = requiredText(fields.title, 'Job title');
+    const snapshot = estimate(fields, activeRateProfile());
+    customer(customerId);
+    const id = Number(db.prepare('INSERT INTO quotes (customer_id, title) VALUES (?, ?)').run(customerId, title)
+      .lastInsertRowid);
+    const sites = locations(customerId);
+    const site = fields.locationId == null ? sites[0] : sites.find(item => String(item.id) === String(fields.locationId));
+    if (fields.locationId != null && !site) throw new InputError('Choose a location belonging to this customer.');
+    if (site) db.prepare('INSERT INTO quote_locations VALUES (?, ?)').run(id, site.id);
+    recordRevision(id, 1, snapshot);
+    return id;
+  }
+
+  function serviceRequest(id) {
+    const record = intake.get(id);
+    if (!record) throw new NotFound('Service request not found.');
+    return record;
+  }
+
+  function ownedLocation(customerId, rawId) {
+    const match = locations(customerId).find(site => String(site.id) === String(rawId));
+    if (!match) throw new InputError('Choose a location belonging to this customer.');
+    return match.id;
+  }
+
+  function assertRequestVersion(record, expected, status) {
+    if (record.version !== expected || record.status !== status) {
+      throw new Conflict('This request has changed. Open the current request before making changes.');
+    }
+  }
+
   function currentDraft(id, expected) {
     const record = quote(id);
     if (record.status !== 'draft' || record.current_revision !== expected) {
@@ -379,6 +415,7 @@ export function openRepository(file, { now = () => new Date() } = {}) {
       .run(bookingId, site.reference, site.access_notes ?? '', site.service_notes ?? '');
     const scope = record.revisions.find(revision => revision.number === record.decision.revision)?.estimate.scope;
     catalog.copyToBooking(bookingId, scope?.service);
+    siteAreas.copyToBooking(bookingId, site.id);
     event(bookingId, 'booked', slot.date + ' · ' + startTime + ' · ' + assigned.name);
     return bookingId;
   }
@@ -694,7 +731,7 @@ export function openRepository(file, { now = () => new Date() } = {}) {
           WHERE booking_id = b.id ORDER BY id DESC LIMIT 1)
         WHERE b.day = ? AND bc.crew_id = ? AND b.job_state IN ('scheduled', 'in_progress', 'completed')
         ORDER BY b.start_minute, b.id`).all(scheduleDate(day), crewId)
-          .map(job => ({ ...job, preparation: catalog.booking(job.id) }));
+          .map(job => ({ ...job, preparation: catalog.booking(job.id), areas: siteAreas.fromBooking(job.id) }));
     },
     acknowledgeJob(crewId, id, expected) {
       transaction(() => {
@@ -734,6 +771,29 @@ export function openRepository(file, { now = () => new Date() } = {}) {
       });
     },
     locations,
+    serviceLocation(customerId, id) {
+      const site = locations(customerId).find(item => item.id === id);
+      if (!site) throw new NotFound('Service location not found.');
+      return site;
+    },
+    locationAreas(customerId, id) {
+      return siteAreas.rows(ownedLocation(customerId, id));
+    },
+    addLocationArea(customerId, id, fields) {
+      return transaction(() => siteAreas.add(ownedLocation(customerId, id), fields));
+    },
+    changeLocationArea(customerId, id, areaId, expected, action, fields) {
+      return transaction(() => {
+        const area = siteAreas.find(ownedLocation(customerId, id), areaId);
+        if (!area) throw new NotFound('Work area not found.');
+        if (area.version !== expected) throw new Conflict('This work area has changed. Reload the page.');
+        if (action === 'edit') siteAreas.edit(area, fields);
+        else if (action === 'archive') siteAreas.archive(area, true);
+        else if (action === 'restore') siteAreas.archive(area, false);
+        else throw new InputError('Choose a work area action.');
+      });
+    },
+    bookingAreas: siteAreas.fromBooking,
     locationHistory(id, locationId) {
       if (!locations(id).some(item => item.id === locationId)) throw new NotFound('Service location not found.');
       return properties.history(locationId);
@@ -929,18 +989,53 @@ export function openRepository(file, { now = () => new Date() } = {}) {
     // happen in one BEGIN IMMEDIATE transaction, so an activation cannot land in between.
     // Scope errors are still reported before a missing customer or a stale revision.
     addQuote(customerId, fields) {
-      const title = requiredText(fields.title, 'Job title');
+      requiredText(fields.title, 'Job title');
+      return transaction(() => createDraft(customerId, fields));
+    },
+    serviceRequest,
+    serviceRequests: intake.list,
+    customerRequests: intake.customerRows,
+    requestHistory: intake.history,
+    addServiceRequest(customerId, fields, actor) {
+      const details = readIntake(fields);
       return transaction(() => {
-        const snapshot = estimate(fields, activeRateProfile());
-        customer(customerId);
-        const id = Number(db.prepare('INSERT INTO quotes (customer_id, title) VALUES (?, ?)')
-          .run(customerId, title).lastInsertRowid);
-        const sites = locations(customerId);
-        const site = fields.locationId == null ? sites[0] : sites.find(item => String(item.id) === String(fields.locationId));
-        if (fields.locationId != null && !site) throw new InputError('Choose a location belonging to this customer.');
-        if (site) db.prepare('INSERT INTO quote_locations VALUES (?, ?)').run(id, site.id);
-        recordRevision(id, 1, snapshot);
-        return id;
+        const locationId = ownedLocation(customerId, fields.locationId);
+        return intake.add(customerId, locationId, details, actor, clock().toISOString());
+      });
+    },
+    updateServiceRequest(id, expected, fields, actor) {
+      return transaction(() => {
+        const record = serviceRequest(id);
+        assertRequestVersion(record, expected, 'open');
+        const details = readIntake(fields);
+        intake.update(id, ownedLocation(record.customer_id, fields.locationId), details, actor, clock().toISOString());
+      });
+    },
+    closeServiceRequest(id, expected, reason, actor) {
+      const detail = note(reason ?? '');
+      if (!detail) throw new InputError('Enter a reason for closing this request.');
+      return transaction(() => {
+        assertRequestVersion(serviceRequest(id), expected, 'open');
+        intake.close(id, detail, actor, clock().toISOString());
+      });
+    },
+    reopenServiceRequest(id, expected, actor) {
+      return transaction(() => {
+        assertRequestVersion(serviceRequest(id), expected, 'closed');
+        intake.reopen(id, actor, clock().toISOString());
+      });
+    },
+    quoteServiceRequest(id, expected, actor) {
+      return transaction(() => {
+        const record = serviceRequest(id);
+        if (record.quote_id != null) return record.quote_id;
+        assertRequestVersion(record, expected, 'open');
+        const quoteId = createDraft(record.customer_id, {
+          title: record.title, locationId: record.location_id, service: record.service,
+          squareFeet: record.square_feet, bathrooms: record.bathrooms,
+        });
+        intake.linkQuote(id, quoteId, actor, clock().toISOString());
+        return quoteId;
       });
     },
     revise(id, expected, fields) {

@@ -1,3 +1,5 @@
+import { demoDays, seedWorkbenchDays } from './demo-days.js';
+import { intakeFilters } from './intake.js';
 import { readJobFileUpload } from './job-files.js';
 import { planningFormValues, readForecastLength, readPlanningForm } from './planning.js';
 import { openStaff, sampleAccounts } from './staff.js';
@@ -11,7 +13,7 @@ import { seedDemo } from './demo.js';
 import { dollarsToCents, InputError, rateVersion } from './pricing.js';
 import { Conflict, NotFound, openRepository } from './repository.js';
 import {
-  bookingPage, planningPage, recurringPage, cleanerPage, crewCalendarPage, crewsPage, customerPage, directory, dispatchBoardPage, invoicePage, invoicesPage, layout, quotePage, rateFormValues, catalogPage, jobFilesPage,
+  bookingPage, planningPage, recurringPage, cleanerPage, crewCalendarPage, crewsPage, customerPage, directory, dispatchBoardPage, invoicePage, invoicesPage, layout, quotePage, rateFormValues, catalogPage, jobFilesPage, demoDaysPage, requestListPage, requestDetailPage, requestNewPage, siteAreasPage,
   ratesPage, schedulePage,
   quotesPage, settingsPage, todayPage, territoryPage, zonesPage, SERVICE_LABELS,
 } from './views.js';
@@ -58,15 +60,18 @@ function rateProfileFromForm(fields) {
   return { errors, profile: { version, bathroomCents, services } };
 }
 
-export function app(file, { demo = false, now, staffFile, accounts = [] } = {}) {
+export function app(file, { demo = false, workbenchDemo = false, now, staffFile, accounts = [] } = {}) {
   const repository = openRepository(file, { now });
   const clock = now ?? (() => new Date());
   const easternDay = date => new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/New_York' }).format(date);
   if (demo) {
-    seedDemo(repository, easternDay(clock()));
+    seedDemo(repository, workbenchDemo ? undefined : easternDay(clock()));
     repository.planning.seedDemo();
   }
-  if (demo && staffFile) repository.addCrew({ name: 'Demo crew B' });
+  if (demo && staffFile) {
+    repository.addCrew({ name: 'Demo crew B' });
+    if (workbenchDemo) seedWorkbenchDays(repository);
+  }
   const staff = staffFile ? openStaff(staffFile, accounts) : null;
   const server = createServer(async (request, response) => {
     const html = (status, content) => response.writeHead(status, {
@@ -86,7 +91,7 @@ export function app(file, { demo = false, now, staffFile, accounts = [] } = {}) 
       const quote = repository.quote(record.quote_id);
       return html(status, bookingPage(record, quote, repository.customer(quote.customer_id),
         repository.history(id), repository.bookingSite(id), recovery, repository.crews(), repository.acknowledgment(record),
-        repository.invoiceForBooking(id), repository.closeoutHistory(id), repository.bookingPreparation(id)));
+        repository.invoiceForBooking(id), repository.closeoutHistory(id), repository.bookingPreparation(id), repository.bookingAreas(id)));
     };
     const showInvoice = (id, status = 200, options = {}) => html(status,
       invoicePage(repository.invoice(id), { today: easternDay(clock()), ...options }));
@@ -124,6 +129,20 @@ export function app(file, { demo = false, now, staffFile, accounts = [] } = {}) 
         }
       }
       const crewCalendar = /^\/crews\/([1-9]\d*)\/calendar$/.exec(path);
+      const areaPage = /^\/customers\/([1-9]\d*)\/locations\/([1-9]\d*)\/areas$/.exec(path);
+      const showAreas = (status = 200, error, fields) => {
+        const customerId = Number(areaPage[1]);
+        const siteId = Number(areaPage[2]);
+        return html(status, siteAreasPage(repository.customer(customerId),
+          repository.serviceLocation(customerId, siteId), repository.locationAreas(customerId, siteId), error, fields));
+      };
+      const serviceRequest = /^\/requests\/([1-9]\d*)$/.exec(path);
+      const newRequest = /^\/customers\/([1-9]\d*)\/requests\/new$/.exec(path);
+      const requestDetail = (id, status = 200, error, fields) => {
+        const record = repository.serviceRequest(id);
+        return html(status, requestDetailPage(record, repository.locations(record.customer_id),
+          repository.requestHistory(id), error, fields));
+      };
       const scenarioPath = /^\/planning(?:\/(new|[1-9]\d{0,14}))?$/.exec(path);
       const customer = /^\/customers\/(\d+)(?:\/(quotes|edit|contact))?$/.exec(path);
       const quote = /^\/quotes\/(\d+)(?:\/(revise|decision|book))?$/.exec(path);
@@ -187,6 +206,16 @@ export function app(file, { demo = false, now, staffFile, accounts = [] } = {}) 
           return html(200, recurringPage(record, repository.crews(), preview, fields));
         }
         if (path === '/catalog') return html(200, catalogPage(repository.servicePreparations()));
+        if (areaPage) return showAreas();
+        if (path === '/requests') {
+          const filters = intakeFilters(url.searchParams);
+          return html(200, requestListPage(repository.serviceRequests(filters), filters));
+        }
+        if (serviceRequest) return requestDetail(Number(serviceRequest[1]));
+        if (newRequest) {
+          const id = Number(newRequest[1]);
+          return html(200, requestNewPage(repository.customer(id), repository.locations(id)));
+        }
         if (path === '/quotes') return html(200, quotesPage(repository.listQuotes(), time));
         if (crewCalendar) {
           const day = scheduleDate(url.searchParams.get('day') ?? today);
@@ -198,6 +227,9 @@ export function app(file, { demo = false, now, staffFile, accounts = [] } = {}) 
         if (path === '/zones') return html(200, zonesPage(repository.zones()));
         if (path === '/crews') return html(200, crewsPage(repository.crews()));
         if (path === '/settings') return html(200, settingsPage());
+        if (path === '/demo-days' && demo && workbenchDemo) {
+          return html(200, demoDaysPage(demoDays));
+        }
         if (path === '/dispatch') {
           const day = scheduleDate(url.searchParams.get('day') ?? today);
           const filter = url.searchParams.get('view') === 'issues' ? 'issues' : 'all';
@@ -264,7 +296,7 @@ export function app(file, { demo = false, now, staffFile, accounts = [] } = {}) 
           const id = Number(customer[1]);
           return html(200, customerPage(repository.customer(id), repository.customerQuotes(id), repository.customerBookings(id),
             repository.locations(id), repository.customerInvoices(id), {
-              zones: repository.zones(), contact: repository.customerContact(id),
+              zones: repository.zones(), contact: repository.customerContact(id), requests: repository.customerRequests(id),
               changes: Object.fromEntries(repository.locations(id).map(site => [site.id, repository.locationHistory(id, site.id)])),
             }));
         }
@@ -362,6 +394,48 @@ export function app(file, { demo = false, now, staffFile, accounts = [] } = {}) 
             return html(400, crewCalendarPage(repository.crewCalendar(id, day), error.message));
           }
           return redirect(path + '?day=' + encodeURIComponent(day));
+        }
+        if (areaPage) {
+          const customerId = Number(areaPage[1]);
+          const siteId = Number(areaPage[2]);
+          const fields = await form(request);
+          try {
+            if (fields.action === 'add') repository.addLocationArea(customerId, siteId, fields);
+            else repository.changeLocationArea(customerId, siteId, Number(fields.areaId),
+              Number(fields.version), fields.action, fields);
+          } catch (error) {
+            if (!(error instanceof InputError || error instanceof Conflict)) throw error;
+            return showAreas(statusOf(error), error.message, error instanceof InputError ? fields : undefined);
+          }
+          return redirect(path);
+        }
+        if (newRequest) {
+          const id = Number(newRequest[1]);
+          const fields = await form(request);
+          try {
+            return redirect('/requests/' + repository.addServiceRequest(id, fields, account?.name));
+          } catch (error) {
+            if (!(error instanceof InputError)) throw error;
+            return html(400, requestNewPage(repository.customer(id), repository.locations(id), error.message, fields));
+          }
+        }
+        if (serviceRequest) {
+          const id = Number(serviceRequest[1]);
+          const fields = await form(request);
+          const version = Number(fields.version);
+          try {
+            if (fields.action === 'edit') repository.updateServiceRequest(id, version, fields, account?.name);
+            else if (fields.action === 'close') repository.closeServiceRequest(id, version, fields.reason, account?.name);
+            else if (fields.action === 'reopen') repository.reopenServiceRequest(id, version, account?.name);
+            else if (fields.action === 'quote') {
+              return redirect('/quotes/' + repository.quoteServiceRequest(id, version, account?.name));
+            } else throw new InputError('Choose a request action.');
+          } catch (error) {
+            if (!(error instanceof InputError || error instanceof Conflict)) throw error;
+            const inputs = error instanceof InputError && fields.action === 'edit' ? fields : undefined;
+            return requestDetail(id, statusOf(error), error.message, inputs);
+          }
+          return redirect('/requests/' + id);
         }
         if (jobFiles) {
           if (account?.role !== 'dispatcher') return html(403, layout('Dispatcher access required', ''));
@@ -541,7 +615,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     throw new Error('Set AYC_DISPATCHER_PASSWORD to a private password of at least 12 characters.');
   }
   const accounts = demo ? sampleAccounts : [{ name: 'dispatcher', password, role: 'dispatcher' }];
-  app(file, { demo, staffFile: file, accounts }).listen(port, '127.0.0.1', () => {
+  app(file, { demo, workbenchDemo: demo && process.argv.includes('--workbench-days'), staffFile: file, accounts }).listen(port, '127.0.0.1', () => {
     console.log('Open http://127.0.0.1:' + port);
   });
 }

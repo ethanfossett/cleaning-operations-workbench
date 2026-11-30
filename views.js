@@ -1,3 +1,5 @@
+import { areaKinds } from './site-areas.js';
+import { requestLabels, requestSources, requestStatuses } from './intake.js';
 import { serviceDurations } from './catalog.js';
 import { gridSize } from './territory.js';
 import { clockField } from './properties.js';
@@ -20,7 +22,7 @@ export function layout(title, content, { restricted = false } = {}) {
   <title>${escape(title)} · AYC Operations</title>
   <link rel="stylesheet" href="/assets/app.css">
   ${restricted ? '<header><strong>AYC Operations</strong></header>' : `<header><a class="brand" href="/today">AYC Operations</a><nav aria-label="Main navigation">
-    <a href="/today">Today</a><a href="/customers">Customers</a><a href="/quotes">Quotes</a><a href="/invoices">Invoices</a>
+    <a href="/today">Today</a><a href="/customers">Customers</a><a href="/quotes">Quotes</a><a href="/requests">Intake</a><a href="/invoices">Invoices</a>
     <a href="/schedule">Schedule</a><a href="/dispatch">Dispatch</a><a href="/crews">Crews</a><a href="/cleaner">Cleaner</a><a href="/zones">Zones</a><a href="/planning">Planning</a><a href="/settings">Settings</a>
   </nav><form method="post" action="/logout"><button>Sign out</button></form></header>`}
   <main><h1>${escape(title)}</h1>${content}</main></html>`;
@@ -66,7 +68,7 @@ function locationForm(customerId, location, zones) {
     <button>${location ? 'Save location' : 'Add location'}</button></form>`;
 }
 
-export function customerPage(customer, quotes, bookings = [], locations = [], invoices = [], { zones = [], contact = {}, changes = {} } = {}) {
+export function customerPage(customer, quotes, bookings = [], locations = [], invoices = [], { zones = [], contact = {}, changes = {}, requests = [] } = {}) {
   const rows = quotes.map(quote => `<li><a href="/quotes/${quote.id}">${escape(quote.title)}</a>
     · ${escape(quote.status)} · Revision ${quote.current_revision}</li>`).join('');
   return layout(customer.name, `<p>Site reference: ${escape(customer.reference)}</p>
@@ -92,9 +94,14 @@ export function customerPage(customer, quotes, bookings = [], locations = [], in
     <button>Save customer details</button></form></details></section>
     <section class="panel"><h2>Booking history</h2>${jobList(bookings)}</section></div>
     <h2>Invoices</h2>${invoices.length ? invoiceTable(invoices, { showCustomer: false }) : '<p>No invoices yet.</p>'}
+    <section class="panel"><h2>Service requests</h2>
+      <p><a href="/customers/${customer.id}/requests/new">Record a request</a></p>
+      ${requests.length ? requestRows(requests) : '<p>No service requests for this customer.</p>'}
+    </section>
     <h2>Quote history</h2>${rows ? `<ul>${rows}</ul>` : '<p>No quotes yet.</p>'}
     <h2>Service locations</h2>
     ${locations.map(location => `<details><summary>${escape(location.reference)}${location.is_default ? ' · Default' : ''}</summary>
+      <p><a href="/customers/${customer.id}/locations/${location.id}/areas">Manage property work areas</a></p>
       ${locationForm(customer.id, location, zones)}
       <form action="/customers/${customer.id}/locations/${location.id}/pin" method="post">
         <h3>Property map pin</h3><p>Use the fictional grid in <a href="/territory">Territory</a>.
@@ -229,7 +236,7 @@ function closeoutReview(booking, submissions, version) {
     </li>`).join('')}</ol></section>`;
 }
 
-export function bookingPage(booking, quote, customer, history = [], site, recovery, crews = [], acknowledgment, invoice, closeouts = [], preparation) {
+export function bookingPage(booking, quote, customer, history = [], site, recovery, crews = [], acknowledgment, invoice, closeouts = [], preparation, areas = []) {
   const version = `<input type="hidden" name="version" value="${booking.version}">`;
   const actions = booking.job_state === 'scheduled' ? `
     <form method="post" action="/bookings/${booking.id}/reschedule">
@@ -258,7 +265,7 @@ export function bookingPage(booking, quote, customer, history = [], site, recove
     <p class="muted">${site ? 'Saved at booking.' : 'Current customer details. This older job has no saved site snapshot.'}</p>
     <p class="notes">${escape((site ?? customer).access_notes || 'No access instructions.')}</p>
     <p class="notes">${escape((site ?? customer).service_notes || 'No service notes.')}</p></section></div>
-    ${preparationPanel(preparation)}${bookingError(recovery)}${actions}${closeoutReview(booking, closeouts, version)}${invoiceSection(booking, invoice, estimate, quote.decision.revision)}<h2>Job history</h2>${history.length ? `<ul>${history.map(item => `<li>
+    ${preparationPanel(preparation)}${bookingAreasPanel(areas)}${bookingError(recovery)}${actions}${closeoutReview(booking, closeouts, version)}${invoiceSection(booking, invoice, estimate, quote.decision.revision)}<h2>Job history</h2>${history.length ? `<ul>${history.map(item => `<li>
       <strong>${escape(item.kind)}</strong> · ${escape(formatEastern(item.occurred_at))}
       ${item.detail ? `<p class="notes">${escape(item.detail)}</p>` : ''}</li>`).join('')}</ul>`
       : '<p>No events recorded for this booking.</p>'}`);
@@ -496,7 +503,7 @@ export function cleanerPage(crews, crewId, day, jobs, restricted = false, error,
         ${job.access_notes ? `<p class="notes"><strong>Access:</strong> ${escape(job.access_notes)}</p>` : ''}
         ${job.service_notes ? `<p class="notes"><strong>Service:</strong> ${escape(job.service_notes)}</p>` : ''}
       </details>` : ''}
-      ${preparationPanel(job.preparation)}
+      ${preparationPanel(job.preparation)}${bookingAreasPanel(job.areas ?? [])}
       ${job.job_state !== 'scheduled' ? (restricted ? cleanerCloseout(job, day, recovery?.id === job.id ? recovery : undefined) : `<p>${jobLabel(job.job_state)}</p>`) : job.acknowledged_at ? '<p class="tag">Acknowledged</p>' : `
       <form method="post" action="/cleaner/acknowledge">
         <input type="hidden" name="crewId" value="${crewId}">
@@ -772,5 +779,139 @@ export function jobFilesPage(booking, files, error) {
     ${removed.length ? `<details class="panel"><summary>Removed images</summary><ul>${removed.map(file =>
       `<li>${escape(file.label)} · Removed by ${escape(file.removed_by)} · ${escape(formatEastern(file.removed_at))}</li>`
     ).join('')}</ul></details>` : ''}
+  `);
+}
+
+function requestRows(records) {
+  return `<div class="table-scroll"><table class="lines register">
+    <thead><tr><th scope="col">Request</th><th scope="col">Customer and site</th>
+      <th scope="col">Preferred day</th><th scope="col">Status</th></tr></thead>
+    <tbody>${records.map(record => `<tr>
+      <th scope="row"><a href="/requests/${record.id}">${escape(record.title)}</a></th>
+      <td>${escape(record.customer_name)} · ${escape(record.location_name)}</td>
+      <td>${escape(record.preferred_day ?? 'Flexible')}</td>
+      <td>${escape(requestLabels[record.status])}</td>
+    </tr>`).join('')}</tbody></table></div>`;
+}
+
+export function requestListPage(records, { status, query }) {
+  return layout('Service intake', `<p><a href="/customers">Choose a customer to record a request</a></p>
+    <form method="get" action="/requests">
+      <label>Search <input name="q" maxlength="80" value="${escape(query)}"></label>
+      <label>Status <select name="status">${[...requestStatuses, 'all'].map(value =>
+        `<option value="${value}"${status === value ? ' selected' : ''}>${requestLabels[value] ?? 'All'}</option>`
+      ).join('')}</select></label>
+      <button>Filter requests</button>
+    </form>
+    ${records.length ? requestRows(records) : '<p>No service requests match this view.</p>'}`);
+}
+
+function requestFieldset(locations, fields) {
+  return `<label>Title <input name="title" value="${escape(fields.title ?? '')}" required maxlength="80"></label>
+    <label>Service location <select name="locationId">${locations.map(site =>
+      `<option value="${site.id}"${String(site.id) === String(fields.locationId) ? ' selected' : ''}>
+      ${escape(site.reference)}</option>`).join('')}</select></label>
+    ${scopeFields(fields)}
+    <label>Preferred day <input type="date" name="preferredDay" value="${escape(fields.preferredDay ?? '')}"></label>
+    <label>Source <select name="source">${Object.entries(requestSources).map(([key, name]) =>
+      `<option value="${key}"${fields.source === key ? ' selected' : ''}>${escape(name)}</option>`
+    ).join('')}</select></label>
+    <label>Request notes <textarea name="description" maxlength="1000">${escape(fields.description ?? '')}</textarea></label>`;
+}
+
+export function requestNewPage(customer, locations, error, fields = {}) {
+  return layout('New service request', `<p><a href="/customers/${customer.id}">${escape(customer.name)}</a></p>
+    ${error ? bookingError({ message: error }) : ''}
+    <form method="post" action="/customers/${customer.id}/requests/new">
+      ${requestFieldset(locations, fields)}<button>Save request</button>
+    </form>`);
+}
+
+export function requestDetailPage(record, locations, events, error, inputs) {
+  const path = '/requests/' + record.id;
+  const version = `<input type="hidden" name="version" value="${record.version}">`;
+  const values = inputs ?? { title: record.title, locationId: record.location_id, service: record.service,
+    squareFeet: record.square_feet, bathrooms: record.bathrooms, preferredDay: record.preferred_day,
+    source: record.source, description: record.description };
+  const actions = {
+    open: `<div class="grid"><form method="post" action="${path}">${version}
+      <h2>Update scope</h2>${requestFieldset(locations, values)}<button name="action" value="edit">Save changes</button>
+      </form><section class="panel"><h2>Next action</h2>
+      <form method="post" action="${path}">${version}
+        <p>Draft pricing uses the currently active rate profile.</p>
+        <button name="action" value="quote">Create draft quote</button>
+      </form>
+      <form method="post" action="${path}">${version}
+        <label>Why close this request? <textarea name="reason" maxlength="500" required></textarea></label>
+        <button name="action" value="close">Close without a quote</button>
+      </form></section></div>`,
+    closed: `<form method="post" action="${path}">${version}<button name="action" value="reopen">Reopen request</button></form>`,
+    quoted: `<p><a href="/quotes/${record.quote_id}">Open draft quote and booking history</a></p>`,
+  };
+  return layout(record.title, `<p><a href="/requests">Service intake</a> ·
+    <a href="/customers/${record.customer_id}">${escape(record.customer_name)}</a> ·
+    ${escape(record.location_name)} · <span class="tag">${escape(requestLabels[record.status])}</span></p>
+    ${error ? bookingError({ message: error }) : ''}
+    <section class="panel"><h2>Requested service</h2>
+    <p>${escape(SERVICE_LABELS[record.service])} · ${record.square_feet} sq ft · ${record.bathrooms} bathrooms</p>
+    <p>${escape(record.preferred_day ?? 'Flexible date')} · ${escape(requestSources[record.source])}</p>
+    ${record.description ? `<p class="notes">${escape(record.description)}</p>` : ''}</section>
+    ${actions[record.status]}
+    <section class="panel"><h2>Request history</h2><ol>${events.map(event => `<li>
+      <strong>${escape(event.action)}</strong> · ${escape(formatEastern(event.occurred_at))}
+      ${event.actor ? ' · ' + escape(event.actor) : ''}
+      ${event.detail ? `<p class="notes">${escape(event.detail)}</p>` : ''}
+    </li>`).join('')}</ol></section>`);
+}
+
+export function demoDaysPage(days) {
+  return layout('Demo operating days', `<p>Use a fictional day to try a dispatcher workflow.
+    Changes are kept while the demo server runs.</p>
+    <div class="grid">${days.map(item => `<section class="panel"><h2>${escape(item.title)}</h2>
+      <p>${escape(item.description)}</p><p>${escape(item.day)} ·
+      <a href="/dispatch?day=${escape(item.day)}">Open dispatch board</a>
+      ${item.key === 'commercial' ? ' · <a href="/requests">Open intake</a>' : ''}
+      ${item.key === 'route' ? ' · <a href="/territory">Open territory</a>' : ''}</p>
+    </section>`).join('')}</div>`);
+}
+
+function areaFields(fields) {
+  return `<label>Area name <input name="name" maxlength="80" value="${escape(fields.name ?? '')}" required></label>
+    <label>Type <select name="kind">${Object.entries(areaKinds).map(([value, label]) =>
+      `<option value="${value}"${fields.kind === value ? ' selected' : ''}>${escape(label)}</option>`).join('')}</select></label>
+    <label>Size in square feet <input type="number" name="squareFeet" min="1" max="99999"
+      value="${escape(fields.squareFeet ?? fields.square_feet ?? '')}"></label>
+    <label>Cleaning notes <textarea name="notes" maxlength="500">${escape(fields.notes ?? '')}</textarea></label>`;
+}
+
+function bookingAreasPanel(areas) {
+  if (!areas.length) return '';
+  return `<details class="panel"><summary>Property-specific work areas</summary><ul>
+    ${areas.map(area => `<li><strong>${escape(area.name)}</strong>
+      · ${escape(areaKinds[area.kind] ?? area.kind)}${area.squareFeet ? ' · ' + area.squareFeet + ' sq ft' : ''}
+      ${area.notes ? `<p class="notes">${escape(area.notes)}</p>` : ''}</li>`).join('')}
+    </ul></details>`;
+}
+
+export function siteAreasPage(customer, site, areas, error, inputs) {
+  const path = `/customers/${customer.id}/locations/${site.id}/areas`;
+  return layout('Work areas at ' + site.reference, `
+    <p><a href="/customers/${customer.id}">${escape(customer.name)}</a></p>
+    <p>New bookings copy active work areas into the job. Archiving a work area keeps it out of future bookings.</p>
+    ${error ? bookingError({ message: error }) : ''}
+    <div class="grid">${areas.map(area => {
+      const fields = inputs?.action === 'edit' && Number(inputs.areaId) === area.id ? inputs : area;
+      return `<form method="post" action="${path}">
+        <h2>${escape(area.name)} ${area.archived ? '<span class="tag">Archived</span>' : ''}</h2>
+        <input type="hidden" name="areaId" value="${area.id}">
+        <input type="hidden" name="version" value="${area.version}">
+        ${areaFields(fields)}
+        <button name="action" value="edit">Save area</button>
+        <button name="action" value="${area.archived ? 'restore' : 'archive'}" formnovalidate>
+          ${area.archived ? 'Restore area' : 'Archive area'}</button></form>`;
+    }).join('')}</div>
+    <form method="post" action="${path}"><h2>Add a work area</h2>
+      ${areaFields(inputs?.action === 'add' ? inputs : {})}<button name="action" value="add">Add area</button>
+    </form>
   `);
 }

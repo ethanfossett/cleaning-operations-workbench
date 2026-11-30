@@ -281,3 +281,23 @@ catalog apply to future bookings.
 Open **Job files** from a booking to attach, preview, or remove dispatcher
 images. Use small fictional PNG or JPEG files in demos. The booking retains
 the label and author in its history after the image is removed.
+
+## Service intake and full demo days
+
+From a customer record, choose **Record a request**. Assign it to a service
+location, record the scope and preferred day, then find it under **Intake**.
+Dispatch can edit, close, reopen, or convert the request into a draft quote.
+Opening an already converted request leads back to its original quote.
+
+Use **Manage property work areas** on a service location to add named areas
+and room-specific notes. Active work areas are copied to new bookings, so
+later edits to the property do not change an assigned job.
+
+For larger fictional examples, run:
+
+    npm start -- --demo --workbench-days
+
+Sign in as the demo dispatcher and open
+[Demo operating days](http://127.0.0.1:3000/demo-days). It links to a crew
+callout, a crowded route, overlapping turnovers, a commercial walkthrough,
+and a large move-out.
