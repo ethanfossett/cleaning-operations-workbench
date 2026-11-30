@@ -1,0 +1,36 @@
+import { scheduleDate } from './scheduling.js';
+
+export function dayBoard(db, availability, day) {
+  const date = scheduleDate(day);
+  const crews = db.prepare('SELECT * FROM crews ORDER BY name, id').all();
+  const jobs = db.prepare(`
+    SELECT b.*, q.title, c.name AS customer, s.reference, z.name AS zone_name,
+      p.arrival_from, p.arrival_until, coalesce(a.crew_id, 1) AS crew_id
+    FROM dispatch_bookings b
+    JOIN quotes q ON q.id = b.quote_id
+    JOIN customers c ON c.id = q.customer_id
+    LEFT JOIN booking_crews a ON a.booking_id = b.id
+    LEFT JOIN booking_site_snapshots s ON s.booking_id = b.id
+    LEFT JOIN quote_locations ql ON ql.quote_id = q.id
+    LEFT JOIN property_profiles p ON p.location_id = ql.location_id
+    LEFT JOIN service_zones z ON z.id = p.zone_id
+    WHERE b.day = ? ORDER BY b.start_minute, b.id
+  `).all(date);
+  const columns = crews.map(crew => {
+    const assignments = jobs.filter(job => job.crew_id === crew.id);
+    const hours = availability.day(crew.id, date);
+    const openings = availability.openings(crew.id, date, assignments);
+    const issues = assignments.flatMap(job => {
+      if (job.job_state !== 'scheduled') return [];
+      const unavailable = availability.reason(crew.id, {
+        date, start: job.start_minute, end: job.end_minute,
+      });
+      const outsideWindow = job.arrival_from != null &&
+        (job.start_minute < job.arrival_from || job.start_minute > job.arrival_until);
+      if (!unavailable && !outsideWindow) return [];
+      return [{ ...job, crew_name: crew.name, unavailable, outsideWindow }];
+    });
+    return { ...crew, assignments, hours, openings, issues };
+  });
+  return { date, columns, jobs, issues: columns.flatMap(crew => crew.issues) };
+}

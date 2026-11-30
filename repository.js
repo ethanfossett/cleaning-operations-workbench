@@ -1,3 +1,7 @@
+import { openJobFiles } from './job-files.js';
+import { openCatalog } from './catalog.js';
+import { openTerritory } from './territory.js';
+import { dayBoard } from './dispatch.js';
 import { openAvailability } from './availability.js';
 import { migrateProperties, openProperties } from './properties.js';
 import { openPlanning } from './planning.js';
@@ -125,6 +129,9 @@ export function openRepository(file, { now = () => new Date() } = {}) {
   migrateProperties(db);
   const properties = openProperties(db, clock);
   const availability = openAvailability(db);
+  const territory = openTerritory(db);
+  const catalog = openCatalog(db);
+  const jobFiles = openJobFiles(db);
 
   db.exec(`
     CREATE TABLE IF NOT EXISTS recurring_plans (
@@ -277,9 +284,10 @@ export function openRepository(file, { now = () => new Date() } = {}) {
   }
 
   function locations(id) {
-    return db.prepare(`SELECT l.*, p.zone_id, p.arrival_from, p.arrival_until, z.name AS zone_name
+    return db.prepare(`SELECT l.*, p.zone_id, p.arrival_from, p.arrival_until, z.name AS zone_name, pin.column_number, pin.row_number
       FROM service_locations l LEFT JOIN property_profiles p ON p.location_id = l.id
       LEFT JOIN service_zones z ON z.id = p.zone_id
+      LEFT JOIN property_pins pin ON pin.location_id = l.id
       WHERE l.customer_id = ? ORDER BY l.is_default DESC, l.id`).all(id);
   }
 
@@ -369,6 +377,8 @@ export function openRepository(file, { now = () => new Date() } = {}) {
     const site = record.site;
     db.prepare('INSERT INTO booking_site_snapshots VALUES (?, ?, ?, ?)')
       .run(bookingId, site.reference, site.access_notes ?? '', site.service_notes ?? '');
+    const scope = record.revisions.find(revision => revision.number === record.decision.revision)?.estimate.scope;
+    catalog.copyToBooking(bookingId, scope?.service);
     event(bookingId, 'booked', slot.date + ' · ' + startTime + ' · ' + assigned.name);
     return bookingId;
   }
@@ -599,6 +609,34 @@ export function openRepository(file, { now = () => new Date() } = {}) {
         }
       });
     },
+    jobFiles(id) {
+      booking(id);
+      return jobFiles.list(id);
+    },
+    getJobFile(id, fileId) {
+      const file = jobFiles.get(id, fileId);
+      if (!file) throw new NotFound('Job file not found.');
+      return file;
+    },
+    addJobFile(id, fields, actor) {
+      return transaction(() => {
+        booking(id);
+        return jobFiles.add(id, fields, actor, clock().toISOString());
+      });
+    },
+    removeJobFile(id, fileId, actor) {
+      return transaction(() => {
+        if (!jobFiles.remove(id, fileId, actor, clock().toISOString())) throw new NotFound('Job file not found.');
+      });
+    },
+    servicePreparations: catalog.list,
+    bookingPreparation: catalog.booking,
+    saveServicePreparation(service, fields, actor) {
+      return transaction(() => catalog.save(service, fields, actor, clock().toISOString()));
+    },
+    dayBoard(day) {
+      return dayBoard(db, availability, day);
+    },
     crewCalendar(id, day) {
       const assigned = crew(id);
       const date = scheduleDate(day);
@@ -645,7 +683,7 @@ export function openRepository(file, { now = () => new Date() } = {}) {
     cleanerJobs(crewId, day) {
       crew(crewId);
       return db.prepare(`
-        SELECT b.id, b.version, b.start_minute, q.title, s.reference, a.acknowledged_at, b.job_state,
+        SELECT b.id, b.version, b.start_minute, b.end_minute, q.title, s.reference, s.access_notes, s.service_notes, a.acknowledged_at, b.job_state,
           c.id AS closeout_id, c.decision, c.review_notes
         FROM dispatch_bookings b JOIN booking_crews bc ON bc.booking_id = b.id
         JOIN quotes q ON q.id = b.quote_id
@@ -655,7 +693,8 @@ export function openRepository(file, { now = () => new Date() } = {}) {
         LEFT JOIN job_closeouts c ON c.id = (SELECT id FROM job_closeouts
           WHERE booking_id = b.id ORDER BY id DESC LIMIT 1)
         WHERE b.day = ? AND bc.crew_id = ? AND b.job_state IN ('scheduled', 'in_progress', 'completed')
-        ORDER BY b.start_minute, b.id`).all(scheduleDate(day), crewId);
+        ORDER BY b.start_minute, b.id`).all(scheduleDate(day), crewId)
+          .map(job => ({ ...job, preparation: catalog.booking(job.id) }));
     },
     acknowledgeJob(crewId, id, expected) {
       transaction(() => {
@@ -670,6 +709,17 @@ export function openRepository(file, { now = () => new Date() } = {}) {
       });
     },
     zones: properties.zones,
+    mapPins: territory.pins,
+    travelTimes: territory.travelTimes,
+    saveTravelTime(fields) {
+      return transaction(() => territory.saveTravel(fields));
+    },
+    setLocationPin(customerId, id, fields) {
+      return transaction(() => {
+        if (!locations(customerId).some(site => site.id === id)) throw new NotFound('Service location not found.');
+        territory.savePin(id, fields);
+      });
+    },
     addZone(fields) {
       return transaction(() => properties.addZone(fields));
     },

@@ -261,3 +261,23 @@ the normal booking screen. Booking, rescheduling, and recurring confirmation
 all check working hours and time off before saving. Existing bookings stay on
 the schedule until dispatch moves or cancels them. Crews without a custom
 schedule retain the default 8 AM–6 PM working hours.
+
+## Dispatch board, territory, and job preparation
+
+Use **Dispatch** to see each crew's work and openings for a day. The
+**Needs attention** view shows jobs affected by crew time off, working hours,
+or a preferred arrival window. Open the booking to move it through the
+existing rescheduling workflow.
+
+From **Zones**, open **Territory** for the fictional property grid and
+directional travel-time table. Set or clear a property pin from its location
+record. The map and travel times support manual dispatch decisions.
+
+Under **Settings → Service preparation**, set suggested job durations,
+work areas, and notes. New bookings save a copy of the areas and notes, and
+the assigned cleaner can see that copy on their job card. Changes to the
+catalog apply to future bookings.
+
+Open **Job files** from a booking to attach, preview, or remove dispatcher
+images. Use small fictional PNG or JPEG files in demos. The booking retains
+the label and author in its history after the image is removed.

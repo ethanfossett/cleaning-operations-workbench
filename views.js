@@ -1,3 +1,5 @@
+import { serviceDurations } from './catalog.js';
+import { gridSize } from './territory.js';
 import { clockField } from './properties.js';
 import { forecastLengths, planningGroups } from './planning.js';
 import { CLOSEOUT_CHECKS } from './closeouts.js';
@@ -19,7 +21,7 @@ export function layout(title, content, { restricted = false } = {}) {
   <link rel="stylesheet" href="/assets/app.css">
   ${restricted ? '<header><strong>AYC Operations</strong></header>' : `<header><a class="brand" href="/today">AYC Operations</a><nav aria-label="Main navigation">
     <a href="/today">Today</a><a href="/customers">Customers</a><a href="/quotes">Quotes</a><a href="/invoices">Invoices</a>
-    <a href="/schedule">Schedule</a><a href="/crews">Crews</a><a href="/cleaner">Cleaner</a><a href="/zones">Zones</a><a href="/planning">Planning</a><a href="/settings">Settings</a>
+    <a href="/schedule">Schedule</a><a href="/dispatch">Dispatch</a><a href="/crews">Crews</a><a href="/cleaner">Cleaner</a><a href="/zones">Zones</a><a href="/planning">Planning</a><a href="/settings">Settings</a>
   </nav><form method="post" action="/logout"><button>Sign out</button></form></header>`}
   <main><h1>${escape(title)}</h1>${content}</main></html>`;
 }
@@ -94,6 +96,13 @@ export function customerPage(customer, quotes, bookings = [], locations = [], in
     <h2>Service locations</h2>
     ${locations.map(location => `<details><summary>${escape(location.reference)}${location.is_default ? ' · Default' : ''}</summary>
       ${locationForm(customer.id, location, zones)}
+      <form action="/customers/${customer.id}/locations/${location.id}/pin" method="post">
+        <h3>Property map pin</h3><p>Use the fictional grid in <a href="/territory">Territory</a>.
+        Clear both fields to remove the pin.</p>
+        <label>Column <input type="number" min="1" max="${gridSize}" name="column" value="${location.column_number ?? ''}"></label>
+        <label>Row <input type="number" min="1" max="${gridSize}" name="row" value="${location.row_number ?? ''}"></label>
+        <button>Save map pin</button>
+      </form>
       ${changes[location.id]?.length ? `<h3>Routing changes</h3><ul>${changes[location.id].map(change =>
         `<li>${escape(change.detail)} · ${escape(formatEastern(change.occurred_at))}
           ${change.actor ? ' · ' + escape(change.actor) : ''}</li>`).join('')}</ul>` : ''}
@@ -112,7 +121,7 @@ function validity({ expires_at: expiresAt, expired }) {
   return (expired ? 'Expired after ' : 'Valid until ') + formatEastern(expiresAt) + '.';
 }
 
-export function quotePage(quote, customer, recovery, crews = []) {
+export function quotePage(quote, customer, recovery, crews = [], preparations = []) {
   const hiddenRevision = `<input type="hidden" name="revision" value="${quote.current_revision}">`;
   const current = quote.revisions.find(revision => revision.number === quote.current_revision);
   const history = quote.revisions.map(({ number, estimate, created_at: date, ...revision }) => `
@@ -140,7 +149,7 @@ export function quotePage(quote, customer, recovery, crews = []) {
     <p>Revision ${quote.decision.revision} ${escape(quote.decision.outcome)}
     on ${escape(quote.decision.created_at)}.</p>`;
   return layout(quote.title, `<p><a href="/customers/${customer.id}">${escape(customer.name)}</a>
-    · ${escape(quote.status)}</p><p>Service location: ${escape(quote.site.reference)}</p><h2>Estimate history</h2>${history}${actions}${bookingSection(quote, recovery, crews)}`);
+    · ${escape(quote.status)}</p><p>Service location: ${escape(quote.site.reference)}</p><h2>Estimate history</h2>${history}${actions}${bookingSection(quote, recovery, crews, preparations.find(item => item.service === current.estimate.scope.service))}`);
 }
 
 function time(minute) {
@@ -154,7 +163,7 @@ function slotFields(booking, values = {}, crews = []) {
     <label>Date <input type="date" name="date" value="${escape(values.date ?? booking?.day ?? '')}" required></label>
     <label>Start (Eastern time) <input type="time" name="start" step="1800" min="08:00"
     value="${escape(values.start ?? time(booking?.start_minute ?? 540))}" required></label>
-    <label>Duration <select name="duration">${[60, 90, 120, 180, 240].map(minutes =>
+    <label>Duration <select name="duration">${serviceDurations.map(minutes =>
       `<option value="${minutes}"${duration === minutes ? ' selected' : ''}>${minutes} minutes</option>`).join('')}</select></label>`;
 }
 
@@ -162,14 +171,14 @@ function bookingError(recovery) {
   return recovery ? `<p role="alert">${escape(recovery.message)}</p>` : '';
 }
 
-function bookingSection(quote, recovery, crews) {
+function bookingSection(quote, recovery, crews, preparation) {
   if (quote.status !== 'accepted') return '';
   const rows = quote.bookings.map(booking => `<li><a href="/bookings/${booking.id}">
     ${escape(booking.day)} at ${time(booking.start_minute)}</a> · ${escape(booking.job_state ?? booking.status)}</li>`).join('');
   const active = quote.bookings.some(booking => booking.status === 'scheduled' && booking.recurring_visit_id == null);
   return `<h2>Bookings</h2><p><a href="/quotes/${quote.id}/recurring">Recurring service plan</a></p>${bookingError(recovery)}${rows ? `<ul>${rows}</ul>` : '<p>No bookings yet.</p>'}
     ${active ? '' : `<form method="post" action="/quotes/${quote.id}/book">
-    ${slotFields(null, recovery?.fields, crews)}<button>Schedule cleaning</button></form>`}`;
+    ${slotFields(null, { duration: preparation?.duration, ...recovery?.fields }, crews)}<button>Schedule cleaning</button></form>`}`;
 }
 
 export function schedulePage(day, bookings, week = [], crews = []) {
@@ -220,7 +229,7 @@ function closeoutReview(booking, submissions, version) {
     </li>`).join('')}</ol></section>`;
 }
 
-export function bookingPage(booking, quote, customer, history = [], site, recovery, crews = [], acknowledgment, invoice, closeouts = []) {
+export function bookingPage(booking, quote, customer, history = [], site, recovery, crews = [], acknowledgment, invoice, closeouts = [], preparation) {
   const version = `<input type="hidden" name="version" value="${booking.version}">`;
   const actions = booking.job_state === 'scheduled' ? `
     <form method="post" action="/bookings/${booking.id}/reschedule">
@@ -239,7 +248,7 @@ export function bookingPage(booking, quote, customer, history = [], site, recove
     · ${escape((site ?? customer).reference)}</p><p><a href="/quotes/${quote.id}">Accepted quote revision ${quote.decision.revision}</a></p>
     <p><a href="/schedule?day=${escape(booking.day)}">${escape(booking.day)}</a> ·
     ${time(booking.start_minute)}–${time(booking.end_minute)} Eastern · <span class="tag">${jobLabel(booking.job_state)}</span></p>
-    <p>Crew: <strong>${escape(booking.crew_name)}</strong></p>
+    <p>Crew: <strong>${escape(booking.crew_name)}</strong> · <a href="/bookings/${booking.id}/files">Job files</a></p>
     ${booking.job_state === 'scheduled' ? `<p>${acknowledgment ?
       'Crew acknowledged · ' + escape(formatEastern(acknowledgment.acknowledged_at)) : 'Awaiting crew acknowledgment'}</p>` : ''}
     <div class="grid"><section class="panel"><h2>Accepted scope</h2>
@@ -249,7 +258,7 @@ export function bookingPage(booking, quote, customer, history = [], site, recove
     <p class="muted">${site ? 'Saved at booking.' : 'Current customer details. This older job has no saved site snapshot.'}</p>
     <p class="notes">${escape((site ?? customer).access_notes || 'No access instructions.')}</p>
     <p class="notes">${escape((site ?? customer).service_notes || 'No service notes.')}</p></section></div>
-    ${bookingError(recovery)}${actions}${closeoutReview(booking, closeouts, version)}${invoiceSection(booking, invoice, estimate, quote.decision.revision)}<h2>Job history</h2>${history.length ? `<ul>${history.map(item => `<li>
+    ${preparationPanel(preparation)}${bookingError(recovery)}${actions}${closeoutReview(booking, closeouts, version)}${invoiceSection(booking, invoice, estimate, quote.decision.revision)}<h2>Job history</h2>${history.length ? `<ul>${history.map(item => `<li>
       <strong>${escape(item.kind)}</strong> · ${escape(formatEastern(item.occurred_at))}
       ${item.detail ? `<p class="notes">${escape(item.detail)}</p>` : ''}</li>`).join('')}</ul>`
       : '<p>No events recorded for this booking.</p>'}`);
@@ -481,7 +490,13 @@ export function cleanerPage(crews, crewId, day, jobs, restricted = false, error,
     </form>
     ${error ? bookingError({ message: error }) : ''}
     ${jobs.length ? jobs.map(job => `<article><h2>${escape(job.title)}</h2>
-      <p>${time(job.start_minute)} · ${escape(job.reference ?? 'No saved site reference')}</p>
+      <p>${time(job.start_minute)}–${time(job.end_minute)} · ${escape(job.reference ?? 'No saved site reference')}</p>
+      ${job.job_state !== 'completed' && (job.access_notes || job.service_notes) ? `<details>
+        <summary>Job instructions</summary>
+        ${job.access_notes ? `<p class="notes"><strong>Access:</strong> ${escape(job.access_notes)}</p>` : ''}
+        ${job.service_notes ? `<p class="notes"><strong>Service:</strong> ${escape(job.service_notes)}</p>` : ''}
+      </details>` : ''}
+      ${preparationPanel(job.preparation)}
       ${job.job_state !== 'scheduled' ? (restricted ? cleanerCloseout(job, day, recovery?.id === job.id ? recovery : undefined) : `<p>${jobLabel(job.job_state)}</p>`) : job.acknowledged_at ? '<p class="tag">Acknowledged</p>' : `
       <form method="post" action="/cleaner/acknowledge">
         <input type="hidden" name="crewId" value="${crewId}">
@@ -564,7 +579,7 @@ export function planningPage(scenarios, { editing, id, action, fields, error, fo
 
 export function zonesPage(zones, error) {
   return layout('Service zones', `<p>Group properties for dispatch using a short zone name.
-    Choose a zone on the customer’s service location.</p>
+    Choose a zone on the customer’s service location. <a href="/territory">Open map and travel times</a>.</p>
     ${error ? bookingError({ message: error }) : ''}
     <section class="panel"><h2>Zones</h2>${zones.length ? `<ul>${zones.map(zone =>
       `<li><strong>${escape(zone.name)}</strong>${zone.description ? ' · ' + escape(zone.description) : ''}</li>`
@@ -621,4 +636,141 @@ export function crewCalendarPage(calendar, error) {
         <button name="action" value="hours">Save ${escape(item.label)}</button>
       </form>`).join('')}</div>
     </section>`);
+}
+
+function dispatchAssignment(job, issue) {
+  return `<li>
+    <a href="/bookings/${job.id}">${escape(job.title)}</a>
+    <span class="tag">${jobLabel(job.job_state)}</span>
+    <p>${time(job.start_minute)}–${time(job.end_minute)} · ${escape(job.customer)}
+      ${job.reference ? ' · ' + escape(job.reference) : ''}
+      ${job.zone_name ? ' · ' + escape(job.zone_name) : ''}</p>
+    ${issue?.unavailable ? `<p><strong>${escape(issue.unavailable)}</strong></p>` : ''}
+    ${issue?.outsideWindow ? `<p>Preferred arrival: ${time(job.arrival_from)}–${time(job.arrival_until)}</p>` : ''}
+  </li>`;
+}
+
+export function dispatchBoardPage(board, filter) {
+  const { date, columns, jobs, issues } = board;
+  return layout('Dispatch board', `
+    <p>${jobs.length} bookings · ${issues.length} need attention · Eastern time</p>
+    <form method="get" action="/dispatch">
+      <label>Day <input type="date" name="day" value="${escape(date)}" required></label>
+      <label>Show <select name="view"><option value="all">All crews</option>
+        <option value="issues"${filter === 'issues' ? ' selected' : ''}>Needs attention</option></select></label>
+      <button>Update view</button>
+    </form>
+    ${filter === 'issues' ? `<section class="panel"><h2>At-risk bookings</h2>
+      ${issues.length ? `<ul class="dispatch-list">${issues.map(job => dispatchAssignment(job, job)).join('')}</ul>`
+        : '<p>No bookings need attention for this date.</p>'}</section>` : `
+      <div class="grid dispatch-columns">${columns.map(crew => `<section class="panel">
+        <h2>${escape(crew.name)}</h2>
+        <p><a href="/crews/${crew.id}/calendar?day=${escape(date)}">Manage hours for this day</a></p>
+        <h3>Open time</h3>
+        <p>${crew.openings.length ? crew.openings.map(item => time(item.start) + '–' + time(item.end)).join(' · ')
+          : 'No open time'}</p>
+        <h3>Assignments</h3>
+        ${crew.assignments.length ? `<ul class="dispatch-list">${crew.assignments.map(job =>
+          dispatchAssignment(job, crew.issues.find(issue => issue.id === job.id))).join('')}</ul>`
+          : '<p>No scheduled work for this crew.</p>'}
+      </section>`).join('')}</div>`}
+  `);
+}
+
+function propertyGrid(pins) {
+  const coordinates = Array.from({ length: gridSize }, (_, index) => index + 1);
+  return `<div class="table-scroll"><table class="lines map-grid">
+    <caption>Fictional property map. Columns run left to right and rows top to bottom.</caption>
+    <thead><tr><th scope="col">Row</th>${coordinates.map(n => `<th scope="col">${n}</th>`).join('')}</tr></thead>
+    <tbody>${coordinates.map(row => `<tr><th scope="row">${row}</th>${coordinates.map(column => {
+      const cell = pins.filter(pin => pin.row_number === row && pin.column_number === column);
+      return `<td>${cell.map(pin => `<a href="/customers/${pin.customer_id}">${escape(pin.reference)}</a>`).join('<br>')}</td>`;
+    }).join('')}</tr>`).join('')}</tbody>
+    </table></div>`;
+}
+
+function travelTable(zones, times) {
+  const minuteLookup = new Map(times.map(row => [row.from_zone + ':' + row.to_zone, row.minutes]));
+  return `<div class="table-scroll"><table class="lines register">
+    <caption>Estimated travel minutes from each row to each column</caption>
+    <thead><tr><th scope="col">From / to</th>${zones.map(zone => `<th scope="col">${escape(zone.name)}</th>`).join('')}</tr></thead>
+    <tbody>${zones.map(from => `<tr><th scope="row">${escape(from.name)}</th>${zones.map(to =>
+      `<td>${minuteLookup.get(from.id + ':' + to.id) ?? '—'}</td>`).join('')}</tr>`).join('')}</tbody>
+  </table></div>`;
+}
+
+export function territoryPage(zones, pins, times, error) {
+  const options = zones.map(zone => `<option value="${zone.id}">${escape(zone.name)}</option>`).join('');
+  return layout('Territory', `<p><a href="/zones">Manage zones</a> · <a href="/customers">Find properties</a></p>
+    ${error ? bookingError({ message: error }) : ''}
+    <section class="panel"><h2>Property map</h2>${propertyGrid(pins)}</section>
+    <section class="panel"><h2>Travel times</h2>${zones.length ? `${travelTable(zones, times)}
+      <p>Times are directional. A dash means no time has been entered.</p>
+      <form action="/territory/travel" method="post">
+        <label>From <select name="from">${options}</select></label>
+        <label>To <select name="to">${options}</select></label>
+        <label>Minutes <input type="number" name="minutes" min="0" max="360"></label>
+        <p>Leave minutes blank to remove this entry.</p>
+        <button>Save travel time</button>
+      </form>` : '<p>Add service zones to record travel times.</p>'}</section>`);
+}
+
+function preparationPanel(preparation) {
+  if (!preparation || (!preparation.areas.length && !preparation.notes)) return '';
+  return `<details class="panel"><summary>Work areas and preparation</summary>
+    ${preparation.areas.length ? `<ul>${preparation.areas.map(area => `<li>${escape(area)}</li>`).join('')}</ul>` : ''}
+    ${preparation.notes ? `<p class="notes">${escape(preparation.notes)}</p>` : ''}</details>`;
+}
+
+export function catalogPage(entries, error, inputs = {}) {
+  return layout('Service preparation', `<p>Set a suggested booking duration and preparation
+    notes for each service. New bookings copy the work areas and notes at the time of booking.</p>
+    ${error ? bookingError({ message: error }) : ''}
+    <div class="grid">${entries.map(item => {
+      const current = inputs.service === item.service ? inputs : {
+        duration: item.duration, areas: item.areas.join('\n'), notes: item.notes,
+      };
+      return `<form method="post" action="/catalog">
+        <h2>${escape(SERVICE_LABELS[item.service])}</h2>
+        ${item.updated_at ? `<p class="muted">Updated ${escape(formatEastern(item.updated_at))}
+          ${item.actor ? ' · ' + escape(item.actor) : ''}</p>` : '<p class="muted">Default preparation</p>'}
+        <input type="hidden" name="service" value="${escape(item.service)}">
+        <label>Suggested duration <select name="duration">${serviceDurations.map(duration =>
+          `<option value="${duration}"${duration === Number(current.duration) ? ' selected' : ''}>${duration} minutes</option>`
+        ).join('')}</select></label>
+        <label>Work areas, one per line <textarea name="areas" maxlength="800">${escape(current.areas ?? '')}</textarea></label>
+        <label>Preparation notes <textarea name="notes" maxlength="500">${escape(current.notes ?? '')}</textarea></label>
+        <button>Save preparation</button>
+      </form>`;
+    }).join('')}</div>`);
+}
+
+export function jobFilesPage(booking, files, error) {
+  const path = '/bookings/' + booking.id + '/files';
+  const active = files.filter(file => !file.removed_at);
+  const removed = files.filter(file => file.removed_at);
+  return layout('Job files', `
+    <p><a href="/bookings/${booking.id}">Back to booking</a> · ${escape(booking.day)} · Dispatcher access</p>
+    ${error ? bookingError({ message: error }) : ''}
+    <section class="panel"><h2>Staff images</h2>
+      ${active.length ? `<div class="grid">${active.map(file => `<article>
+        <h3>${escape(file.label)}</h3>
+        <a href="${path}/${file.id}"><img class="file-preview" loading="lazy"
+          src="${path}/${file.id}" alt="${escape(file.label)}"></a>
+        ${file.notes ? `<p class="notes">${escape(file.notes)}</p>` : ''}
+        <p class="muted">${escape(file.uploaded_by)} · ${escape(formatEastern(file.uploaded_at))}
+          · ${Math.ceil(file.byte_size / 1024)} KB</p>
+        <form method="post" action="${path}/${file.id}/remove"><button>Remove image</button></form>
+      </article>`).join('')}</div>` : '<p>No images attached to this job.</p>'}</section>
+    <form method="post" action="${path}" enctype="multipart/form-data">
+      <h2>Add a staff image</h2>
+      <label>Label <input name="label" required maxlength="80"></label>
+      <label>Internal notes <textarea name="notes" maxlength="500"></textarea></label>
+      <label>PNG or JPEG, up to 512 KB <input type="file" name="image" accept="image/png,image/jpeg" required></label>
+      <button>Upload image</button>
+    </form>
+    ${removed.length ? `<details class="panel"><summary>Removed images</summary><ul>${removed.map(file =>
+      `<li>${escape(file.label)} · Removed by ${escape(file.removed_by)} · ${escape(formatEastern(file.removed_at))}</li>`
+    ).join('')}</ul></details>` : ''}
+  `);
 }

@@ -1,3 +1,4 @@
+import { readJobFileUpload } from './job-files.js';
 import { planningFormValues, readForecastLength, readPlanningForm } from './planning.js';
 import { openStaff, sampleAccounts } from './staff.js';
 import { createServer } from 'node:http';
@@ -10,9 +11,9 @@ import { seedDemo } from './demo.js';
 import { dollarsToCents, InputError, rateVersion } from './pricing.js';
 import { Conflict, NotFound, openRepository } from './repository.js';
 import {
-  bookingPage, planningPage, recurringPage, cleanerPage, crewCalendarPage, crewsPage, customerPage, directory, invoicePage, invoicesPage, layout, quotePage, rateFormValues,
+  bookingPage, planningPage, recurringPage, cleanerPage, crewCalendarPage, crewsPage, customerPage, directory, dispatchBoardPage, invoicePage, invoicesPage, layout, quotePage, rateFormValues, catalogPage, jobFilesPage,
   ratesPage, schedulePage,
-  quotesPage, settingsPage, todayPage, zonesPage, SERVICE_LABELS,
+  quotesPage, settingsPage, todayPage, territoryPage, zonesPage, SERVICE_LABELS,
 } from './views.js';
 
 const stylesheet = readFileSync(new URL('./app.css', import.meta.url));
@@ -70,7 +71,7 @@ export function app(file, { demo = false, now, staffFile, accounts = [] } = {}) 
   const server = createServer(async (request, response) => {
     const html = (status, content) => response.writeHead(status, {
       'Content-Type': 'text/html; charset=utf-8',
-      'Content-Security-Policy': "default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'",
+      'Content-Security-Policy': "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'",
       'Cache-Control': 'no-store',
     }).end(content);
     const redirect = location => response.writeHead(303, { Location: location }).end();
@@ -85,7 +86,7 @@ export function app(file, { demo = false, now, staffFile, accounts = [] } = {}) 
       const quote = repository.quote(record.quote_id);
       return html(status, bookingPage(record, quote, repository.customer(quote.customer_id),
         repository.history(id), repository.bookingSite(id), recovery, repository.crews(), repository.acknowledgment(record),
-        repository.invoiceForBooking(id), repository.closeoutHistory(id)));
+        repository.invoiceForBooking(id), repository.closeoutHistory(id), repository.bookingPreparation(id)));
     };
     const showInvoice = (id, status = 200, options = {}) => html(status,
       invoicePage(repository.invoice(id), { today: easternDay(clock()), ...options }));
@@ -127,6 +128,7 @@ export function app(file, { demo = false, now, staffFile, accounts = [] } = {}) 
       const customer = /^\/customers\/(\d+)(?:\/(quotes|edit|contact))?$/.exec(path);
       const quote = /^\/quotes\/(\d+)(?:\/(revise|decision|book))?$/.exec(path);
       const recurring = /^\/quotes\/(\d+)\/recurring$/.exec(path);
+      const jobFiles = /^\/bookings\/([1-9]\d*)\/files(?:\/([1-9]\d*)(\/remove)?)?$/.exec(path);
       const booking = /^\/bookings\/(\d+)(?:\/(reschedule|cancel|start|complete|interrupt|invoice|review-closeout))?$/.exec(path);
       const invoice = /^\/invoices\/(\d+)(?:\/(payment))?$/.exec(path);
       if (path === '/planning/forecast-length' && request.method === 'POST') {
@@ -184,20 +186,43 @@ export function app(file, { demo = false, now, staffFile, accounts = [] } = {}) 
           const preview = fields.date || repository.planForQuote(id) ? repository.previewPlan(id, fields) : null;
           return html(200, recurringPage(record, repository.crews(), preview, fields));
         }
+        if (path === '/catalog') return html(200, catalogPage(repository.servicePreparations()));
         if (path === '/quotes') return html(200, quotesPage(repository.listQuotes(), time));
         if (crewCalendar) {
           const day = scheduleDate(url.searchParams.get('day') ?? today);
           return html(200, crewCalendarPage(repository.crewCalendar(Number(crewCalendar[1]), day)));
         }
+        if (path === '/territory') {
+          return html(200, territoryPage(repository.zones(), repository.mapPins(), repository.travelTimes()));
+        }
         if (path === '/zones') return html(200, zonesPage(repository.zones()));
         if (path === '/crews') return html(200, crewsPage(repository.crews()));
         if (path === '/settings') return html(200, settingsPage());
+        if (path === '/dispatch') {
+          const day = scheduleDate(url.searchParams.get('day') ?? today);
+          const filter = url.searchParams.get('view') === 'issues' ? 'issues' : 'all';
+          return html(200, dispatchBoardPage(repository.dayBoard(day), filter));
+        }
         if (path === '/schedule') {
           const day = scheduleDate(url.searchParams.get('day') ?? today);
           const weekday = new Date(day + 'T00:00:00Z').getUTCDay();
           const week = Array.from({ length: 7 }, (_, offset) => shiftDay(day, offset - (weekday + 6) % 7))
             .filter(date => /^20/.test(date)).map(date => ({ date, jobs: repository.schedule(date) }));
           return html(200, schedulePage(day, repository.schedule(day), week, repository.crews()));
+        }
+        if (jobFiles && !jobFiles[3]) {
+          const id = Number(jobFiles[1]);
+          if (jobFiles[2]) {
+            const file = repository.getJobFile(id, Number(jobFiles[2]));
+            return response.writeHead(200, {
+              'Content-Type': file.media_type,
+              'Content-Length': file.image.byteLength,
+              'Content-Disposition': 'inline; filename="job-file-' + file.id + '.' + file.extension + '"',
+              'Cache-Control': 'private, no-store',
+              'X-Content-Type-Options': 'nosniff',
+            }).end(file.image);
+          }
+          return html(200, jobFilesPage(repository.booking(id), repository.jobFiles(id)));
         }
         if (booking && !booking[2]) {
           return showBooking(Number(booking[1]));
@@ -245,7 +270,7 @@ export function app(file, { demo = false, now, staffFile, accounts = [] } = {}) 
         }
         if (quote && !quote[2]) {
           const record = repository.quote(Number(quote[1]));
-          return html(200, quotePage(record, repository.customer(record.customer_id), null, repository.crews()));
+          return html(200, quotePage(record, repository.customer(record.customer_id), null, repository.crews(), repository.servicePreparations()));
         }
       }
       if (request.method === 'POST') {
@@ -337,6 +362,48 @@ export function app(file, { demo = false, now, staffFile, accounts = [] } = {}) 
             return html(400, crewCalendarPage(repository.crewCalendar(id, day), error.message));
           }
           return redirect(path + '?day=' + encodeURIComponent(day));
+        }
+        if (jobFiles) {
+          if (account?.role !== 'dispatcher') return html(403, layout('Dispatcher access required', ''));
+          const id = Number(jobFiles[1]);
+          const back = '/bookings/' + id + '/files';
+          if (jobFiles[3]) {
+            repository.removeJobFile(id, Number(jobFiles[2]), account.name);
+            return redirect(back);
+          }
+          if (jobFiles[2]) throw new NotFound('Unknown job file action.');
+          try {
+            repository.addJobFile(id, await readJobFileUpload(request), account.name);
+          } catch (error) {
+            if (!(error instanceof InputError)) throw error;
+            return html(400, jobFilesPage(repository.booking(id), repository.jobFiles(id), error.message));
+          }
+          return redirect(back);
+        }
+        if (path === '/catalog') {
+          const fields = await form(request);
+          try {
+            repository.saveServicePreparation(fields.service, fields, account?.name);
+          } catch (error) {
+            if (!(error instanceof InputError)) throw error;
+            return html(400, catalogPage(repository.servicePreparations(), error.message, fields));
+          }
+          return redirect('/catalog');
+        }
+        if (path === '/territory/travel') {
+          try {
+            repository.saveTravelTime(await form(request));
+          } catch (error) {
+            if (!(error instanceof InputError)) throw error;
+            return html(400, territoryPage(repository.zones(), repository.mapPins(), repository.travelTimes(), error.message));
+          }
+          return redirect('/territory');
+        }
+        const pin = /^\/customers\/(\d+)\/locations\/(\d+)\/pin$/.exec(path);
+        if (pin) {
+          const id = Number(pin[1]);
+          repository.setLocationPin(id, Number(pin[2]), await form(request));
+          return redirect('/customers/' + id);
         }
         if (path === '/zones') {
           try {
@@ -440,7 +507,7 @@ export function app(file, { demo = false, now, staffFile, accounts = [] } = {}) 
               if (!(error instanceof InputError || error instanceof Conflict)) throw error;
               const record = repository.quote(id);
               return html(statusOf(error), quotePage(record, repository.customer(record.customer_id),
-                { message: error.message, fields }, repository.crews()));
+                { message: error.message, fields }, repository.crews(), repository.servicePreparations()));
             }
           }
           const expected = Number(fields.revision);
