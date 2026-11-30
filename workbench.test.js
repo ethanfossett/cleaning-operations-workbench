@@ -35,9 +35,10 @@ test('dispatch sees a callout, moves the job, and manages its private image', as
     const board = '/dispatch?view=issues&day=' + day;
     assert.match(await (await send(board, dispatch)).text(), /Move-out cleaning[\s\S]*Crew’s time off|Move-out cleaning[\s\S]*crew’s time off/);
     assert.equal((await send(board, cleaner)).status, 403);
-    assert.equal((await send(target + '/reschedule', dispatch, {
-      version: 1, crewId: 2, date: day, start: '09:00', duration: 120,
-    })).status, 303);
+    const coverage = await send(target + '/coverage', dispatch);
+    assert.match(await coverage.text(), /Assign to Demo crew B/);
+    assert.equal((await send(target + '/coverage', dispatch, { version: 1, crewId: 2 })).status, 303);
+    assert.equal((await send(target + '/coverage', dispatch, { version: 1, crewId: 1 })).status, 409);
     assert.match(await (await send(board, dispatch)).text(), /No bookings need attention/);
     assert.doesNotMatch(await (await send('/cleaner?day=' + day, cleaner)).text(), /Move-out cleaning/);
     const crewPage = await (await send('/cleaner?day=' + day, backup)).text();
@@ -46,6 +47,40 @@ test('dispatch sees a callout, moves the job, and manages its private image', as
       service: 'moveout', duration: 180, areas: 'Sample new work area', notes: '',
     })).status, 303);
     assert.doesNotMatch(await (await send(target, dispatch)).text(), /Sample new work area/);
+
+    assert.equal((await send('/cleaner/assignments/1', cleaner)).status, 404);
+    assert.match(await (await send('/cleaner/assignments/1', backup)).text(), /Assignment activity/);
+    const handoff = target + '/handoffs';
+    assert.equal((await send(handoff, backup, { action: 'add', bookingVersion: 2,
+      kind: 'question', subject: 'Sample supply question', detail: 'Which supplies should we bring?' })).status, 303);
+    assert.equal((await send(handoff, cleaner)).status, 404);
+    assert.match(await (await send('/handoffs?direction=cleaner', dispatch)).text(), /Sample supply question/);
+    assert.equal((await send(handoff, dispatch, { action: 'close', id: 1, version: 1,
+      reply: 'Bring the sample kit.' })).status, 303);
+    assert.match(await (await send(handoff, backup)).text(), /Bring the sample kit/);
+
+    assert.match(await (await send('/coverage?day=' + day, dispatch)).text(), /Weekly crew coverage/);
+    assert.match(await (await send('/work-packet?day=' + day, dispatch)).text(), /Move-out cleaning/);
+    assert.match(await (await send('/find?q=Move-out', dispatch)).text(), /\/bookings\/1/);
+    assert.match(await (await send('/customers/1/activity?kind=bookings', dispatch)).text(), /Job rescheduled/);
+    assert.match(await (await send('/open-slots?day=' + day + '&crew=1&duration=120&from=08:00&until=09:00', dispatch)).text(),
+      /No start times fit these filters/);
+
+    const review = '/dispatch/review?day=' + day;
+    const initial = await (await send(review, dispatch)).text();
+    const fingerprint = initial.match(/name="fingerprint" value="([a-f0-9]+)"/)[1];
+    const readiness = target + '/readiness';
+    assert.equal((await send(readiness, dispatch, { version: 2, access: 'blocked',
+      scope: 'ready', kit: 'ready', contact: 'ready', notes: 'Demo access is not confirmed.' })).status, 303);
+    assert.match(await (await send(board, dispatch)).text(), /Readiness check found a blocker/);
+    assert.equal((await send('/dispatch/review', dispatch, { day, fingerprint, notes: 'Old view' })).status, 409);
+    const updated = await (await send(review, dispatch)).text();
+    const freshFingerprint = updated.match(/name="fingerprint" value="([a-f0-9]+)"/)[1];
+    assert.equal((await send('/dispatch/review', dispatch, { day, fingerprint: freshFingerprint })).status, 400);
+    const saved = await send('/dispatch/review', dispatch, { day, fingerprint: freshFingerprint,
+      notes: 'Demo call first to confirm access.' });
+    assert.equal(saved.status, 303);
+    assert.match(await (await send(saved.headers.get('location'), dispatch)).text(), /Demo call first to confirm access/);
 
     const filePage = target + '/files';
     const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aU1sAAAAASUVORK5CYII=', 'base64');

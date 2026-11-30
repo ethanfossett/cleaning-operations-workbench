@@ -18,6 +18,11 @@ test('crew hours and time off affect open time, existing jobs and scheduling', (
     const id = repo.scheduleQuote(accepted, slot);
     repo.saveCrewHours(1, { weekday: '1', from: '09:00', until: '15:00' });
     assert.deepEqual(repo.crewCalendar(1, day).openings, [{ start: 600, end: 900 }]);
+    repo.changeCrewCalendar(1, { action: 'date-hours', day, from: '11:00', until: '14:00',
+      reason: 'Sample seasonal hours' }, 'sample-dispatcher');
+    assert.deepEqual(repo.crewCalendar(1, day).openings, [{ start: 660, end: 840 }]);
+    assert.equal(repo.crewCalendar(1, day).history[0].actor, 'sample-dispatcher');
+    repo.changeCrewCalendar(1, { action: 'remove-date-hours', day }, 'sample-dispatcher');
     repo.addCrewTimeOff(1, { day, from: '08:30', until: '10:30', reason: 'Sample absence' });
     const calendar = repo.crewCalendar(1, day);
     assert.match(calendar.jobs[0].risk, /time off/);

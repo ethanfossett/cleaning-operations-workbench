@@ -44,6 +44,24 @@ export function openAvailability(db) {
       closes INTEGER NOT NULL CHECK(closes BETWEEN 480 AND 1080 AND closes >= opens),
       PRIMARY KEY (crew_id, weekday)
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS crew_date_hours (
+      crew_id INTEGER NOT NULL REFERENCES crews(id),
+      day TEXT NOT NULL,
+      opens INTEGER NOT NULL CHECK(opens BETWEEN 480 AND 1080),
+      closes INTEGER NOT NULL CHECK(closes BETWEEN 480 AND 1080 AND closes >= opens),
+      reason TEXT NOT NULL,
+      PRIMARY KEY (crew_id, day)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS crew_calendar_history (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      crew_id INTEGER NOT NULL REFERENCES crews(id),
+      day TEXT,
+      change TEXT NOT NULL,
+      detail TEXT NOT NULL,
+      actor TEXT,
+      occurred_at TEXT NOT NULL
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS crew_calendar_changes ON crew_calendar_history(crew_id, day, id);
     CREATE TABLE IF NOT EXISTS crew_time_off (
       id INTEGER PRIMARY KEY,
       crew_id INTEGER NOT NULL REFERENCES crews(id),
@@ -55,17 +73,44 @@ export function openAvailability(db) {
     ) STRICT;
   `);
   const hours = db.prepare('SELECT opens, closes FROM crew_weekly_hours WHERE crew_id = ? AND weekday = ?');
+  const dateHours = db.prepare('SELECT * FROM crew_date_hours WHERE crew_id = ? AND day = ?');
   const timeOff = db.prepare('SELECT * FROM crew_time_off WHERE crew_id = ? AND day = ? ORDER BY starts, id');
   const putHours = db.prepare(`INSERT INTO crew_weekly_hours VALUES (?, ?, ?, ?)
     ON CONFLICT(crew_id, weekday) DO UPDATE SET opens = excluded.opens, closes = excluded.closes`);
 
   function day(crewId, date) {
-    const working = hours.get(crewId, dayIndex(date)) ?? standard;
-    return { ...working, blocks: timeOff.all(crewId, date) };
+    const override = dateHours.get(crewId, date);
+    const working = override ?? hours.get(crewId, dayIndex(date)) ?? standard;
+    return { ...working, override, blocks: timeOff.all(crewId, date) };
   }
 
   return {
     day,
+    history(crewId, day) {
+      return db.prepare(`SELECT * FROM crew_calendar_history WHERE crew_id = ? AND (day = ? OR day IS NULL)
+        ORDER BY id DESC LIMIT 30`).all(crewId, day);
+    },
+    recordChange(crewId, date, change, detail, actor, at) {
+      db.prepare(`INSERT INTO crew_calendar_history (crew_id, day, change, detail, actor, occurred_at)
+        VALUES (?, ?, ?, ?, ?, ?)`).run(crewId, date, change, detail, actor ?? null, at);
+    },
+    dateOverride(crewId, fields) {
+      const date = scheduleDate(fields.day);
+      const reason = note(fields.reason ?? '', 200);
+      if (!reason) throw new InputError('Enter a reason for overriding this date.');
+      const interval = fields.closed === 'yes' ? { start: standard.opens, end: standard.opens }
+        : workingInterval(fields.from, fields.until);
+      db.prepare(`INSERT INTO crew_date_hours VALUES (?, ?, ?, ?, ?) ON CONFLICT(crew_id, day)
+        DO UPDATE SET opens = excluded.opens, closes = excluded.closes, reason = excluded.reason`)
+        .run(crewId, date, interval.start, interval.end, reason);
+      return reason;
+    },
+    removeOverride(crewId, day) {
+      const record = dateHours.get(crewId, scheduleDate(day));
+      if (!record) throw new InputError('This date already uses the weekly schedule.');
+      db.prepare('DELETE FROM crew_date_hours WHERE crew_id = ? AND day = ?').run(crewId, day);
+      return record.reason;
+    },
     week(crewId) {
       return weekdays.map((label, index) => ({
         label, index, ...(hours.get(crewId, index) ?? standard),
@@ -79,6 +124,7 @@ export function openAvailability(db) {
         const interval = workingInterval(fields.from, fields.until);
         putHours.run(crewId, index, interval.start, interval.end);
       }
+      return weekdays[index];
     },
     addTimeOff(crewId, fields) {
       const date = scheduleDate(fields.day);
@@ -90,12 +136,14 @@ export function openAvailability(db) {
         VALUES (?, ?, ?, ?, ?) ON CONFLICT(crew_id, day, starts, ends) DO NOTHING`)
         .run(crewId, date, interval.start, interval.end, reason);
       if (!result.changes) throw new InputError('That time-off block already exists.');
-      return date;
+      return reason;
     },
     removeTimeOff(crewId, id, date) {
+      const block = timeOff.all(crewId, scheduleDate(date)).find(item => item.id === id);
       const result = db.prepare('DELETE FROM crew_time_off WHERE crew_id = ? AND id = ? AND day = ?')
         .run(crewId, id, scheduleDate(date));
       if (!result.changes) throw new InputError('That time-off block is no longer on this calendar.');
+      return block.reason;
     },
     reason(crewId, slot) {
       const record = day(crewId, slot.date);

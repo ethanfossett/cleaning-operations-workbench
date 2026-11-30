@@ -1,3 +1,8 @@
+import { findCustomerActivity } from './customer-activity.js';
+import { openDayReviews } from './day-review.js';
+import { findRecords } from './record-search.js';
+import { openReadiness } from './readiness.js';
+import { openHandoffs } from './handoffs.js';
 import { openSiteAreas } from './site-areas.js';
 import { openIntake, readIntake } from './intake.js';
 import { openJobFiles } from './job-files.js';
@@ -136,6 +141,9 @@ export function openRepository(file, { now = () => new Date() } = {}) {
   const jobFiles = openJobFiles(db);
   const intake = openIntake(db);
   const siteAreas = openSiteAreas(db);
+  const handoffs = openHandoffs(db);
+  const readiness = openReadiness(db);
+  const dayReviews = openDayReviews(db);
 
   db.exec(`
     CREATE TABLE IF NOT EXISTS recurring_plans (
@@ -303,7 +311,9 @@ export function openRepository(file, { now = () => new Date() } = {}) {
   }
 
   function quoteSite(id, customerId) {
-    return db.prepare(`SELECT l.* FROM quote_locations q JOIN service_locations l ON l.id = q.location_id
+    return db.prepare(`SELECT l.*, p.arrival_from, p.arrival_until FROM quote_locations q
+      JOIN service_locations l ON l.id = q.location_id
+      LEFT JOIN property_profiles p ON p.location_id = l.id
       WHERE q.quote_id = ?`).get(id) ?? locations(customerId)[0] ?? customer(customerId);
   }
 
@@ -646,6 +656,57 @@ export function openRepository(file, { now = () => new Date() } = {}) {
         }
       });
     },
+    readiness(id) {
+      const record = booking(id);
+      const history = readiness.history(id);
+      const contact = properties.contact(quote(record.quote_id).customer_id);
+      return { booking: record, history, contact, site: db.prepare(
+        'SELECT * FROM booking_site_snapshots WHERE booking_id = ?').get(id) };
+    },
+    saveReadiness(id, version, fields, actor) {
+      return transaction(() => {
+        const record = booking(id);
+        if (record.job_state !== 'scheduled' || record.version !== version) {
+          throw new Conflict('This booking has changed. Refresh it before recording a readiness check.');
+        }
+        readiness.add(record, fields, actor, clock().toISOString());
+      });
+    },
+    handoffInbox: handoffs.inbox,
+    handoffBoard(id, account) {
+      const record = booking(id);
+      if (account.role === 'cleaner' && (account.crew_id !== record.crew_id || record.job_state === 'cancelled')) {
+        throw new NotFound('Assignment not found.');
+      }
+      const rows = handoffs.history(id);
+      return { booking: record, title: quote(record.quote_id).title,
+        items: account.role === 'cleaner' ? rows.filter(item => item.crew_id === account.crew_id) : rows };
+    },
+    changeHandoff(id, fields, account) {
+      return transaction(() => {
+        const record = booking(id);
+        if (account.role === 'cleaner' && (record.crew_id !== account.crew_id || record.job_state === 'cancelled')) {
+          throw new NotFound('Assignment not found.');
+        }
+        if (fields.action === 'add') {
+          if (['completed', 'cancelled'].includes(record.job_state)) throw new Conflict('The job is closed.');
+          if (record.version !== Number(fields.bookingVersion)) throw new Conflict('The assignment has changed. Reload the page.');
+          return handoffs.add(record, account, fields, clock().toISOString());
+        }
+        if (fields.action !== 'close') throw new InputError('Choose a handoff action.');
+        const item = handoffs.find(id, Number(fields.id));
+        if (!item || (account.role === 'cleaner' && item.crew_id !== account.crew_id)) {
+          throw new NotFound('Handoff not found.');
+        }
+        if (item.version !== Number(fields.version) || item.closed_at) {
+          throw new Conflict('This handoff was already resolved. Reload the page.');
+        }
+        if (account.role === 'cleaner' && item.from_role === 'cleaner') {
+          throw new Conflict('Dispatch needs to resolve this handoff.');
+        }
+        handoffs.close(item, account, fields, clock().toISOString());
+      });
+    },
     jobFiles(id) {
       booking(id);
       return jobFiles.list(id);
@@ -671,6 +732,45 @@ export function openRepository(file, { now = () => new Date() } = {}) {
     saveServicePreparation(service, fields, actor) {
       return transaction(() => catalog.save(service, fields, actor, clock().toISOString()));
     },
+    customerActivity(id, filter) {
+      return { customer: customer(id), ...findCustomerActivity(db, id, filter) };
+    },
+    cleanerAssignment(id, account) {
+      const record = booking(id);
+      if (account.role !== 'cleaner' || account.crew_id !== record.crew_id || record.job_state === 'cancelled') {
+        throw new NotFound('Assignment not found.');
+      }
+      const site = db.prepare('SELECT reference, access_notes, service_notes FROM booking_site_snapshots WHERE booking_id = ?')
+        .get(id);
+      const events = db.prepare('SELECT kind, occurred_at FROM booking_events WHERE booking_id = ? ORDER BY id DESC')
+        .all(id);
+      return {
+        id, day: record.day, start: record.start_minute, end: record.end_minute,
+        title: quote(record.quote_id).title, crew: record.crew_name, state: record.job_state,
+        site, events, preparation: catalog.booking(id), areas: siteAreas.fromBooking(id),
+        handoffs: handoffs.history(id).filter(item => item.crew_id === account.crew_id && !item.closed_at).length,
+        acknowledgment: db.prepare(`SELECT acknowledged_at FROM crew_acknowledgments
+          WHERE booking_id = ? AND booking_version = ? AND crew_id = ?`).get(id, record.version, record.crew_id),
+      };
+    },
+    searchRecords(filters) {
+      return findRecords(db, filters);
+    },
+    reviewSummary(day) {
+      return dayReviews.summary(dayBoard(db, availability, day));
+    },
+    dispatchReview(day, id) {
+      const review = dayReviews.review(scheduleDate(day), id);
+      if (!review) throw new NotFound('Dispatch review not found.');
+      return review;
+    },
+    recordDispatchReview(day, fields, actor) {
+      return transaction(() => {
+        const id = dayReviews.record(dayBoard(db, availability, day), fields, actor, clock().toISOString());
+        if (id == null) throw new Conflict('The dispatch day changed while you reviewed it. Check the updated day and try again.');
+        return id;
+      });
+    },
     dayBoard(day) {
       return dayBoard(db, availability, day);
     },
@@ -681,6 +781,7 @@ export function openRepository(file, { now = () => new Date() } = {}) {
       return {
         crew: assigned, date, week: availability.week(assigned.id),
         day: availability.day(assigned.id, date),
+        history: availability.history(assigned.id, date),
         openings: availability.openings(assigned.id, date, jobs),
         jobs: jobs.map(job => ({
           ...job,
@@ -689,6 +790,41 @@ export function openRepository(file, { now = () => new Date() } = {}) {
           }) : null,
         })),
       };
+    },
+    changeCrewCalendar(id, fields, actor) {
+      const date = scheduleDate(fields.day);
+      return transaction(() => {
+        const { id: crewId } = crew(id);
+        let label;
+        let detail;
+        let changeDate = date;
+        switch (fields.action) {
+          case 'hours':
+            label = 'Weekly hours updated';
+            detail = availability.saveHours(crewId, fields);
+            changeDate = null;
+            break;
+          case 'time-off':
+            label = 'Time off added';
+            detail = availability.addTimeOff(crewId, fields);
+            break;
+          case 'remove-time-off':
+            label = 'Time off removed';
+            detail = availability.removeTimeOff(crewId, Number(fields.block), date);
+            break;
+          case 'date-hours':
+            label = 'Date override saved';
+            detail = availability.dateOverride(crewId, fields);
+            break;
+          case 'remove-date-hours':
+            label = 'Date override removed';
+            detail = availability.removeOverride(crewId, date);
+            break;
+          default:
+            throw new InputError('Choose a calendar action.');
+        }
+        availability.recordChange(crewId, changeDate, label, detail, actor, clock().toISOString());
+      });
     },
     saveCrewHours(id, fields) {
       return transaction(() => availability.saveHours(crew(id).id, fields));

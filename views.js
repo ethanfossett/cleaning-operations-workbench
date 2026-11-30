@@ -1,3 +1,7 @@
+import { activityKinds } from './customer-activity.js';
+import { searchKinds } from './record-search.js';
+import { readinessChecks } from './readiness.js';
+import { handoffKinds } from './handoffs.js';
 import { areaKinds } from './site-areas.js';
 import { requestLabels, requestSources, requestStatuses } from './intake.js';
 import { serviceDurations } from './catalog.js';
@@ -22,6 +26,7 @@ export function layout(title, content, { restricted = false } = {}) {
   <title>${escape(title)} · AYC Operations</title>
   <link rel="stylesheet" href="/assets/app.css">
   ${restricted ? '<header><strong>AYC Operations</strong></header>' : `<header><a class="brand" href="/today">AYC Operations</a><nav aria-label="Main navigation">
+    <a href="/find">Find</a>
     <a href="/today">Today</a><a href="/customers">Customers</a><a href="/quotes">Quotes</a><a href="/requests">Intake</a><a href="/invoices">Invoices</a>
     <a href="/schedule">Schedule</a><a href="/dispatch">Dispatch</a><a href="/crews">Crews</a><a href="/cleaner">Cleaner</a><a href="/zones">Zones</a><a href="/planning">Planning</a><a href="/settings">Settings</a>
   </nav><form method="post" action="/logout"><button>Sign out</button></form></header>`}
@@ -71,7 +76,7 @@ function locationForm(customerId, location, zones) {
 export function customerPage(customer, quotes, bookings = [], locations = [], invoices = [], { zones = [], contact = {}, changes = {}, requests = [] } = {}) {
   const rows = quotes.map(quote => `<li><a href="/quotes/${quote.id}">${escape(quote.title)}</a>
     · ${escape(quote.status)} · Revision ${quote.current_revision}</li>`).join('');
-  return layout(customer.name, `<p>Site reference: ${escape(customer.reference)}</p>
+  return layout(customer.name, `<p>Site reference: ${escape(customer.reference)} · <a href="/customers/${customer.id}/activity">Customer activity</a></p>
     <div class="grid"><section class="panel"><h2>Service details</h2>
     <p><strong>Access instructions</strong></p><p class="notes">${escape(customer.access_notes || 'None recorded.')}</p>
     <p><strong>Service notes</strong></p><p class="notes">${escape(customer.service_notes || 'None recorded.')}</p>
@@ -100,7 +105,7 @@ export function customerPage(customer, quotes, bookings = [], locations = [], in
     </section>
     <h2>Quote history</h2>${rows ? `<ul>${rows}</ul>` : '<p>No quotes yet.</p>'}
     <h2>Service locations</h2>
-    ${locations.map(location => `<details><summary>${escape(location.reference)}${location.is_default ? ' · Default' : ''}</summary>
+    ${locations.map(location => `<details id="property-${location.id}"><summary>${escape(location.reference)}${location.is_default ? ' · Default' : ''}</summary>
       <p><a href="/customers/${customer.id}/locations/${location.id}/areas">Manage property work areas</a></p>
       ${locationForm(customer.id, location, zones)}
       <form action="/customers/${customer.id}/locations/${location.id}/pin" method="post">
@@ -128,7 +133,7 @@ function validity({ expires_at: expiresAt, expired }) {
   return (expired ? 'Expired after ' : 'Valid until ') + formatEastern(expiresAt) + '.';
 }
 
-export function quotePage(quote, customer, recovery, crews = [], preparations = []) {
+export function quotePage(quote, customer, recovery, crews = [], preparations = [], selection) {
   const hiddenRevision = `<input type="hidden" name="revision" value="${quote.current_revision}">`;
   const current = quote.revisions.find(revision => revision.number === quote.current_revision);
   const history = quote.revisions.map(({ number, estimate, created_at: date, ...revision }) => `
@@ -156,7 +161,7 @@ export function quotePage(quote, customer, recovery, crews = [], preparations = 
     <p>Revision ${quote.decision.revision} ${escape(quote.decision.outcome)}
     on ${escape(quote.decision.created_at)}.</p>`;
   return layout(quote.title, `<p><a href="/customers/${customer.id}">${escape(customer.name)}</a>
-    · ${escape(quote.status)}</p><p>Service location: ${escape(quote.site.reference)}</p><h2>Estimate history</h2>${history}${actions}${bookingSection(quote, recovery, crews, preparations.find(item => item.service === current.estimate.scope.service))}`);
+    · ${escape(quote.status)}</p><p>Service location: ${escape(quote.site.reference)}</p><h2>Estimate history</h2>${history}${actions}${bookingSection(quote, recovery, crews, preparations.find(item => item.service === current.estimate.scope.service), selection)}`);
 }
 
 function time(minute) {
@@ -178,14 +183,16 @@ function bookingError(recovery) {
   return recovery ? `<p role="alert">${escape(recovery.message)}</p>` : '';
 }
 
-function bookingSection(quote, recovery, crews, preparation) {
+function bookingSection(quote, recovery, crews, preparation, selection) {
   if (quote.status !== 'accepted') return '';
   const rows = quote.bookings.map(booking => `<li><a href="/bookings/${booking.id}">
     ${escape(booking.day)} at ${time(booking.start_minute)}</a> · ${escape(booking.job_state ?? booking.status)}</li>`).join('');
   const active = quote.bookings.some(booking => booking.status === 'scheduled' && booking.recurring_visit_id == null);
   return `<h2>Bookings</h2><p><a href="/quotes/${quote.id}/recurring">Recurring service plan</a></p>${bookingError(recovery)}${rows ? `<ul>${rows}</ul>` : '<p>No bookings yet.</p>'}
-    ${active ? '' : `<form method="post" action="/quotes/${quote.id}/book">
-    ${slotFields(null, { duration: preparation?.duration, ...recovery?.fields }, crews)}<button>Schedule cleaning</button></form>`}`;
+    ${active ? '' : `<p><a href="/open-slots?quote=${quote.id}">Find an opening for this quote</a></p>
+    ${selection ? '<p>Review the selected time and crew, then save the booking.</p>' : ''}
+    <form method="post" action="/quotes/${quote.id}/book">
+    ${slotFields(null, { duration: preparation?.duration, ...selection, ...recovery?.fields }, crews)}<button>Schedule cleaning</button></form>`}`;
 }
 
 export function schedulePage(day, bookings, week = [], crews = []) {
@@ -239,6 +246,7 @@ function closeoutReview(booking, submissions, version) {
 export function bookingPage(booking, quote, customer, history = [], site, recovery, crews = [], acknowledgment, invoice, closeouts = [], preparation, areas = []) {
   const version = `<input type="hidden" name="version" value="${booking.version}">`;
   const actions = booking.job_state === 'scheduled' ? `
+    <p><a href="/bookings/${booking.id}/coverage">Find replacement crew for this time</a></p>
     <form method="post" action="/bookings/${booking.id}/reschedule">
       ${version}${slotFields(booking, recovery?.fields, crews)}<button>Reschedule</button></form>
     <form method="post" action="/bookings/${booking.id}/cancel">
@@ -255,7 +263,7 @@ export function bookingPage(booking, quote, customer, history = [], site, recove
     · ${escape((site ?? customer).reference)}</p><p><a href="/quotes/${quote.id}">Accepted quote revision ${quote.decision.revision}</a></p>
     <p><a href="/schedule?day=${escape(booking.day)}">${escape(booking.day)}</a> ·
     ${time(booking.start_minute)}–${time(booking.end_minute)} Eastern · <span class="tag">${jobLabel(booking.job_state)}</span></p>
-    <p>Crew: <strong>${escape(booking.crew_name)}</strong> · <a href="/bookings/${booking.id}/files">Job files</a></p>
+    <p>Crew: <strong>${escape(booking.crew_name)}</strong> · <a href="/bookings/${booking.id}/files">Job files</a> · <a href="/bookings/${booking.id}/handoffs">Handoffs</a> · <a href="/bookings/${booking.id}/readiness">Readiness</a></p>
     ${booking.job_state === 'scheduled' ? `<p>${acknowledgment ?
       'Crew acknowledged · ' + escape(formatEastern(acknowledgment.acknowledged_at)) : 'Awaiting crew acknowledgment'}</p>` : ''}
     <div class="grid"><section class="panel"><h2>Accepted scope</h2>
@@ -503,6 +511,7 @@ export function cleanerPage(crews, crewId, day, jobs, restricted = false, error,
         ${job.access_notes ? `<p class="notes"><strong>Access:</strong> ${escape(job.access_notes)}</p>` : ''}
         ${job.service_notes ? `<p class="notes"><strong>Service:</strong> ${escape(job.service_notes)}</p>` : ''}
       </details>` : ''}
+      ${restricted ? `<p><a href="/cleaner/assignments/${job.id}">Open assignment</a> · <a href="/bookings/${job.id}/handoffs">Job handoffs</a></p>` : ''}
       ${preparationPanel(job.preparation)}${bookingAreasPanel(job.areas ?? [])}
       ${job.job_state !== 'scheduled' ? (restricted ? cleanerCloseout(job, day, recovery?.id === job.id ? recovery : undefined) : `<p>${jobLabel(job.job_state)}</p>`) : job.acknowledged_at ? '<p class="tag">Acknowledged</p>' : `
       <form method="post" action="/cleaner/acknowledge">
@@ -599,7 +608,7 @@ export function zonesPage(zones, error) {
 }
 
 export function crewCalendarPage(calendar, error) {
-  const { crew, date, day, week, jobs, openings } = calendar;
+  const { crew, date, day, week, jobs, openings, history } = calendar;
   const path = '/crews/' + crew.id + '/calendar';
   const dayField = `<input type="hidden" name="day" value="${escape(date)}">`;
   return layout(crew.name + ' calendar', `
@@ -632,6 +641,24 @@ export function crewCalendarPage(calendar, error) {
         <button name="action" value="time-off">Add time off</button>
       </form></section>
     </div>
+    <section class="panel"><h2>Hours for this date</h2>
+      <p>${day.override ? 'Date override: ' + escape(day.override.reason) : 'The crew follows its weekly hours today.'}
+        Time-off blocks still apply.</p>
+      <form method="post" action="${path}">
+        ${dayField}
+        <label><input type="checkbox" name="closed" value="yes"
+          ${day.override && day.opens === day.closes ? 'checked' : ''}> Off all day</label>
+        <label>Opens <input type="time" name="from" value="${clockField(day.opens)}"></label>
+        <label>Closes <input type="time" name="until" value="${clockField(day.closes)}"></label>
+        <label>Reason <input name="reason" required maxlength="200" value="${escape(day.override?.reason ?? '')}"></label>
+        <button name="action" value="date-hours">Save date override</button>
+        ${day.override ? '<button name="action" value="remove-date-hours" formnovalidate>Return to weekly hours</button>' : ''}
+      </form>
+    </section>
+    ${history.length ? `<details class="panel"><summary>Calendar change history</summary><ol>${history.map(entry =>
+      `<li><strong>${escape(entry.change)}</strong> · ${escape(entry.detail)} ·
+        ${escape(formatEastern(entry.occurred_at))}${entry.actor ? ' · ' + escape(entry.actor) : ''}</li>`).join('')}</ol>
+    </details>` : ''}
     <section class="panel"><h2>Weekly hours</h2>
       <p>Updating hours preserves existing bookings and marks affected jobs on their calendars.</p>
       <div class="grid">${week.map(item => `<form method="post" action="${path}">
@@ -652,15 +679,17 @@ function dispatchAssignment(job, issue) {
     <p>${time(job.start_minute)}–${time(job.end_minute)} · ${escape(job.customer)}
       ${job.reference ? ' · ' + escape(job.reference) : ''}
       ${job.zone_name ? ' · ' + escape(job.zone_name) : ''}</p>
-    ${issue?.unavailable ? `<p><strong>${escape(issue.unavailable)}</strong></p>` : ''}
+    ${issue?.unavailable ? `<p><strong>${escape(issue.unavailable)}</strong>
+      · <a href="/bookings/${job.id}/coverage">Find replacement crew</a></p>` : ''}
     ${issue?.outsideWindow ? `<p>Preferred arrival: ${time(job.arrival_from)}–${time(job.arrival_until)}</p>` : ''}
+    ${issue?.readiness ? `<p><a href="/bookings/${job.id}/readiness">${escape(issue.readiness)}</a></p>` : ''}
   </li>`;
 }
 
 export function dispatchBoardPage(board, filter) {
   const { date, columns, jobs, issues } = board;
   return layout('Dispatch board', `
-    <p>${jobs.length} bookings · ${issues.length} need attention · Eastern time</p>
+    <p>${jobs.length} bookings · ${issues.length} need attention · Eastern time</p><p><a href="/handoffs">Open handoff inbox</a> · <a href="/coverage?day=${escape(date)}">Weekly coverage</a> · <a href="/work-packet?day=${escape(date)}">Printable work packet</a> · <a href="/dispatch/review?day=${escape(date)}">Review day</a> · <a href="/open-slots?day=${escape(date)}">Find an opening</a></p>
     <form method="get" action="/dispatch">
       <label>Day <input type="date" name="day" value="${escape(date)}" required></label>
       <label>Show <select name="view"><option value="all">All crews</option>
@@ -914,4 +943,357 @@ export function siteAreasPage(customer, site, areas, error, inputs) {
       ${areaFields(inputs?.action === 'add' ? inputs : {})}<button name="action" value="add">Add area</button>
     </form>
   `);
+}
+
+export function handoffPage(board, account, error, fields = {}) {
+  const { booking, title, items } = board;
+  const cleaner = account.role === 'cleaner';
+  const path = '/bookings/' + booking.id + '/handoffs';
+  const back = cleaner ? '/cleaner?day=' + booking.day : '/bookings/' + booking.id;
+  return layout('Handoffs · ' + title, `<p><a href="${back}">${cleaner ? 'Back to crew day' : 'Back to booking'}</a>
+    ${cleaner ? '' : ' · <a href="/handoffs">Handoff inbox</a>'}</p>
+    ${error ? bookingError({ message: error }) : ''}
+    ${items.length ? items.map(item => `<article>
+      <h2>${escape(item.subject)} <span class="tag">${item.closed_at ? 'Resolved' : 'Open'}</span></h2>
+      <p>${escape(handoffKinds[item.kind])} · From ${escape(item.opened_by)}
+        · ${escape(formatEastern(item.opened_at))}</p><p class="notes">${escape(item.detail)}</p>
+      ${item.closed_at ? `<h3>Resolution</h3><p class="notes">${escape(item.reply)}</p>
+        <p>${escape(item.closed_by)} · ${escape(formatEastern(item.closed_at))}</p>`
+      : cleaner && item.from_role === 'cleaner' ? '<p>Waiting for dispatch.</p>' : `
+        <form method="post" action="${path}">
+          <input type="hidden" name="id" value="${item.id}"><input type="hidden" name="version" value="${item.version}">
+          <label>Response <textarea name="reply" maxlength="1200" required>${fields.action === 'close' && Number(fields.id) === item.id ? escape(fields.reply ?? '') : ''}</textarea></label>
+          <button name="action" value="close">Resolve handoff</button>
+        </form>`}
+    </article>`).join('') : '<p>No handoffs for this assignment.</p>'}
+    ${['scheduled', 'in_progress'].includes(booking.job_state) ? `<form method="post" action="${path}">
+      <h2>New handoff</h2>
+      <input type="hidden" name="bookingVersion" value="${booking.version}">
+      <label>Type <select name="kind">${Object.entries(handoffKinds).map(([value, label]) =>
+        `<option value="${value}"${fields.kind === value ? ' selected' : ''}>${escape(label)}</option>`).join('')}</select></label>
+      <label>Subject <input name="subject" maxlength="80" required value="${escape(fields.subject ?? '')}"></label>
+      <label>Details <textarea name="detail" maxlength="1200" required>${escape(fields.detail ?? '')}</textarea></label>
+      <button name="action" value="add">Add handoff</button>
+    </form>` : '<p>The job is closed. You can still review its history.</p>'}`, { restricted: cleaner });
+}
+
+export function handoffInboxPage(items, filters) {
+  const direction = [['all', 'All origins'], ['cleaner', 'From crew'], ['dispatcher', 'From dispatch']];
+  const status = [['open', 'Open'], ['closed', 'Resolved'], ['all', 'All statuses']];
+  const options = (entries, selected) => entries.map(([value, label]) =>
+    `<option value="${value}"${selected === value ? ' selected' : ''}>${label}</option>`).join('');
+  return layout('Dispatch handoff inbox', `<p><a href="/dispatch">Dispatch board</a></p>
+    <form method="get" action="/handoffs">
+      <label>Search job or subject <input name="q" maxlength="80" value="${escape(filters.query)}"></label>
+      <label>Origin <select name="direction">${options(direction, filters.direction)}</select></label>
+      <label>Status <select name="status">${options(status, filters.status)}</select></label>
+      <button>Filter handoffs</button>
+    </form>
+    ${items.length ? `<ul class="dispatch-list">${items.map(item => `<li>
+      <a href="/bookings/${item.booking_id}/handoffs">${escape(item.subject)}</a>
+      · ${escape(item.job_title)} · ${escape(item.day)} · ${escape(item.crew_name)}
+      · ${item.closed_at ? 'Resolved' : 'Open'}
+      ${item.assigned_crew !== item.crew_id ? '<span class="tag">Crew reassigned</span>' : ''}
+    </li>`).join('')}</ul>` : '<p>No matching handoffs.</p>'}`);
+}
+
+function hoursAndMinutes(value) {
+  const hours = Math.floor(value / 60);
+  return hours + 'h ' + (value % 60) + 'm';
+}
+
+function coverageRows(crew) {
+  return crew.days.map(day => `<tr>
+    <th scope="row"><a href="/dispatch?day=${day.date}">${day.date}</a></th>
+    <td>${day.assignedJobs}</td><td>${hoursAndMinutes(day.scheduled)}</td><td>${hoursAndMinutes(day.free)}</td>
+    <td>${day.blockedAssignments ? `<a href="/dispatch?view=issues&amp;day=${day.date}">${day.blockedAssignments}</a>` : '0'}</td>
+    <td>${day.preferredWindowMisses}</td><td>${day.off ? 'Off' : 'Working'}</td>
+  </tr>`).join('');
+}
+
+export function weeklyCoveragePage(report, crews, selected) {
+  const filters = new URLSearchParams({ day: report.selected });
+  if (selected) filters.set('crew', String(selected));
+  const totals = report.totals;
+  return layout('Weekly crew coverage', `<p><a href="/dispatch?day=${report.selected}">Return to dispatch</a></p>
+    <form method="get" action="/coverage">
+      <label>Week containing <input type="date" name="day" required value="${report.selected}"></label>
+      <label>Crew <select name="crew"><option value="">All crews</option>
+        ${crews.map(crew => `<option value="${crew.id}"${crew.id === selected ? ' selected' : ''}>${escape(crew.name)}</option>`).join('')}
+      </select></label>
+      <button>Show coverage</button> · <a href="/coverage.csv?${escape(filters.toString())}">Download CSV</a>
+    </form>
+    <section class="panel"><h2>${report.start} to ${report.end}</h2>
+      <p>${totals.assignedJobs} assignments · ${hoursAndMinutes(totals.scheduled)} assigned ·
+      ${hoursAndMinutes(totals.free)} open · ${totals.blockedAssignments} crew conflicts</p>
+      <p>Assigned time includes completed jobs and any jobs still assigned during time off.
+        Open time excludes time off, breaks, and bookings.</p>
+    </section>
+    ${report.crews.map(crew => `<section class="panel"><h2>${escape(crew.name)}</h2>
+      <div class="table-scroll"><table class="lines register">
+        <thead><tr><th scope="col">Day</th><th scope="col">Jobs</th><th scope="col">Assigned</th>
+          <th scope="col">Open</th><th scope="col">Conflicts</th>
+          <th scope="col">Preference misses</th><th scope="col">Hours</th></tr></thead>
+        <tbody>${coverageRows(crew)}</tbody>
+      </table></div>
+    </section>`).join('')}`);
+}
+
+const readinessLabels = { ready: 'Ready', blocked: 'Blocked', not_needed: 'Not needed' };
+
+function readinessHistory(history) {
+  return `<section class="panel"><h2>Check history</h2>
+    ${history.length ? `<ol>${history.map(row => `<li>
+      <strong>${escape(row.reviewed_by)}</strong> · ${escape(formatEastern(row.reviewed_at))}
+      · Booking version ${row.booking_version}<ul>${Object.entries(row.checks).map(([key, value]) =>
+        `<li>${escape(readinessChecks[key] ?? key)} · ${escape(readinessLabels[value] ?? value)}</li>`).join('')}</ul>
+      ${row.notes ? `<p class="notes">${escape(row.notes)}</p>` : ''}</li>`).join('')}</ol>`
+    : '<p>No readiness checks yet.</p>'}</section>`;
+}
+
+export function readinessPage({ booking, history, contact, site }, error, inputs) {
+  const current = history[0];
+  const previous = current?.booking_version === booking.version ? current : undefined;
+  const fields = inputs ?? previous?.checks ?? {};
+  const path = '/bookings/' + booking.id + '/readiness';
+  return layout('Booking readiness', `<p><a href="/bookings/${booking.id}">Back to booking</a> ·
+    ${escape(booking.day)} · ${escape(booking.crew_name)}</p>
+    ${error ? bookingError({ message: error }) : ''}
+    ${current && !previous ? '<p><strong>Recheck needed:</strong> the booking changed after the latest check.</p>' : ''}
+    <section class="panel"><h2>What to confirm</h2>
+      <p>Access instructions: ${escape(site?.access_notes || 'None recorded.')}</p>
+      <p>Preferred contact: ${escape(contact?.preference ?? 'None')}${contact?.preference === 'email' ? ' · ' + escape(contact.email) :
+        contact?.preference === 'phone' ? ' · ' + escape(contact.phone) : ''}</p>
+    </section>
+    ${booking.job_state === 'scheduled' ? `<form method="post" action="${path}">
+      <h2>Record readiness</h2>
+      <input type="hidden" name="version" value="${booking.version}">
+      ${Object.entries(readinessChecks).map(([key, label]) => `<label>${escape(label)}
+        <select required name="${key}"><option value="">Choose result</option>
+          ${Object.entries(readinessLabels).map(([value, name]) =>
+            `<option value="${value}"${fields[key] === value ? ' selected' : ''}>${name}</option>`).join('')}
+        </select></label>`).join('')}
+      <label>Notes <textarea name="notes" maxlength="1200">${escape(inputs?.notes ?? previous?.notes ?? '')}</textarea></label>
+      <button>Save check</button>
+    </form>` : '<p>This check is available before work starts.</p>'}
+    ${readinessHistory(history)}`);
+}
+
+function packetWorkAreas(job) {
+  const records = job.areas.length ? job.areas : (job.preparation?.areas ?? []).map(name => ({ name }));
+  if (!records.length && !job.preparation?.notes) return '';
+  return `<h4>Work areas</h4>${records.length ? `<ul>${records.map(area =>
+    `<li>${escape(area.name)}${area.notes ? ' · ' + escape(area.notes) : ''}</li>`).join('')}</ul>` : ''}
+    ${job.preparation?.notes ? `<p class="notes">${escape(job.preparation.notes)}</p>` : ''}`;
+}
+
+function packetJob(job, mode) {
+  return `<article class="print-item">
+    <h3>${time(job.start_minute)}–${time(job.end_minute)} · ${escape(job.title)}</h3>
+    <p>${escape(job.reference ?? 'Location not recorded')}
+      ${job.zone_name ? ' · ' + escape(job.zone_name) : ''} · ${jobLabel(job.job_state)}</p>
+    ${mode === 'dispatch' ? `<p>${escape(job.customer)} · <a href="/bookings/${job.id}">Open booking</a></p>` : ''}
+    ${job.arrival_from == null ? '' : `<p>Preferred arrival ${time(job.arrival_from)}–${time(job.arrival_until)}</p>`}
+    ${job.issue?.unavailable ? `<p><strong>${escape(job.issue.unavailable)}</strong></p>` : ''}
+    ${job.issue?.readiness ? `<p><strong>${escape(job.issue.readiness)}</strong></p>` : ''}
+    ${job.access ? `<p class="notes"><strong>Access:</strong> ${escape(job.access)}</p>` : ''}
+    ${job.instructions ? `<p class="notes"><strong>Service:</strong> ${escape(job.instructions)}</p>` : ''}
+    ${packetWorkAreas(job)}
+  </article>`;
+}
+
+export function workPacketPage(packet, roster) {
+  return layout('Daily work packet', `
+    <div class="print-hide"><p><a href="/dispatch?day=${packet.day}">Return to dispatch</a></p>
+    <form method="get" action="/work-packet">
+      <label>Day <input type="date" name="day" value="${packet.day}" required></label>
+      <label>Crew <select name="crew"><option value="">All crews</option>${roster.map(crew =>
+        `<option value="${crew.id}"${crew.id === packet.crewId ? ' selected' : ''}>${escape(crew.name)}</option>`).join('')}</select></label>
+      <label>View <select name="mode">
+        <option value="crew">Crew instructions</option>
+        <option value="dispatch"${packet.mode === 'dispatch' ? ' selected' : ''}>Dispatch summary</option>
+      </select></label>
+      <button>Prepare packet</button>
+    </form><p>Use your browser’s print command. Crew packets can include site access instructions.
+      Share packets only with the staff who need them.</p></div>
+    <p>${packet.day} · Eastern time · ${packet.total} assignments ·
+      ${packet.mode === 'crew' ? 'Crew instructions' : 'Dispatch summary'}</p>
+    ${packet.crews.map(crew => `<section class="panel print-crew">
+      <h2>${escape(crew.name)}</h2>
+      <p>Working hours: ${crew.hours.opens === crew.hours.closes ? 'Off' : time(crew.hours.opens) + '–' + time(crew.hours.closes)}</p>
+      ${crew.jobs.length ? crew.jobs.map(job => packetJob(job, packet.mode)).join('') : '<p>No jobs assigned.</p>'}
+    </section>`).join('')}
+  `);
+}
+
+export function recordSearchPage(filters, groups) {
+  const hasResults = groups.some(group => group.records.length);
+  return layout('Find records', `<p>Search by title, site, customer name, or record number.</p>
+    <form method="get" action="/find">
+      <label>Search <input name="q" maxlength="80" value="${escape(filters.query)}" required></label>
+      <label>Category <select name="kind"><option value="all">All records</option>
+        ${Object.entries(searchKinds).map(([value, label]) => `<option value="${value}"${filters.kind === value ? ' selected' : ''}>${escape(label)}</option>`).join('')}</select></label>
+      <button>Search</button>
+    </form>
+    ${hasResults ? `<div class="grid">${groups.filter(group => group.records.length).map(group =>
+      `<section class="panel"><h2>${escape(group.label)}</h2>
+      ${group.more ? '<p>Showing the first 20 results. Narrow the search for a smaller list.</p>' : ''}
+      <ul>${group.records.map(row => `<li><a href="${escape(row.href)}">${escape(row.title)}</a>
+        · ${escape(row.detail)}${row.extra ? ' · ' + escape(row.extra) : ''}</li>`).join('')}</ul>
+      </section>`).join('')}</div>` : filters.query ? '<p>No matching records.</p>' : ''}
+  `);
+}
+
+function reviewColumns(crews, saved = false) {
+  return `<div class="grid">${crews.map(crew => `<section class="panel"><h2>${escape(crew.name)}</h2>
+    <p>${crew.opens === crew.closes ? 'Off' : time(crew.opens) + '–' + time(crew.closes)} Eastern</p>
+    ${crew.timeOff.length ? `<h3>Time off</h3><ul>${crew.timeOff.map(([start, end, reason]) =>
+      `<li>${time(start)}–${time(end)} · ${escape(reason)}</li>`).join('')}</ul>` : ''}
+    <h3>Assignments</h3>${crew.assignments.length ? `<ol>${crew.assignments.map(job => `<li>
+      ${saved ? escape(job.title) : `<a href="/bookings/${job.id}">${escape(job.title)}</a>`}
+      · ${time(job.start)}–${time(job.end)} · ${jobLabel(job.state)}
+      ${job.location ? ' · ' + escape(job.location) : ''}
+      ${job.problems.length ? `<ul>${job.problems.map(problem => `<li>${escape(problem)}</li>`).join('')}</ul>` : ''}
+    </li>`).join('')}</ol>` : '<p>No assigned jobs.</p>'}
+  </section>`).join('')}</div>`;
+}
+
+export function dayReviewPage(summary, error, notes = '') {
+  const { date, crews, reviews, fingerprint, matchingReview } = summary;
+  return layout('Dispatch day review', `<p><a href="/dispatch?day=${date}">Day board</a> · ${date}</p>
+    ${error ? bookingError({ message: error }) : ''}
+    <p>${matchingReview ? 'The current day matches its latest saved review.' : reviews.length
+      ? 'The schedule has changed since the latest review.' : 'No review has been saved for this day.'}</p>
+    ${reviewColumns(crews)}
+    <form method="post" action="/dispatch/review">
+      <h2>Save this review</h2>
+      <input type="hidden" name="day" value="${date}">
+      <input type="hidden" name="fingerprint" value="${fingerprint}">
+      <label>Notes and remaining issues <textarea name="notes" maxlength="1200">${escape(notes ?? '')}</textarea></label>
+      <button>Save review</button>
+    </form>
+    <section class="panel"><h2>Recent reviews</h2>${reviews.length ? `<ol>${reviews.map(review =>
+      `<li><a href="/dispatch/review?day=${date}&amp;id=${review.id}">${escape(formatEastern(review.created_at))}</a>
+      · ${escape(review.author)}${review.notes ? `<p class="notes">${escape(review.notes)}</p>` : ''}</li>`
+    ).join('')}</ol>` : '<p>No saved reviews.</p>'}</section>`);
+}
+
+export function savedDayReviewPage(review) {
+  return layout('Saved dispatch review', `<p><a href="/dispatch/review?day=${review.day}">Current day review</a></p>
+    <p>${review.day} · Saved by ${escape(review.author)} · ${escape(formatEastern(review.created_at))}</p>
+    <section class="panel"><h2>Review notes</h2>
+    <p class="notes">${escape(review.notes || 'No issues noted.')}</p></section>
+    ${reviewColumns(review.crews, true)}`);
+}
+
+function activityTitle(kind, row) {
+  if (kind !== 'bookings') return row.label;
+  return ({ booked: 'Job booked', rescheduled: 'Job rescheduled', cancelled: 'Job cancelled',
+    started: 'Job started', completed: 'Job completed' })[row.label] ?? row.label;
+}
+
+export function customerActivityPage({ customer, rows, more }, { kind, page }) {
+  const path = '/customers/' + customer.id + '/activity';
+  const pageHref = number => path + '?' + escape(new URLSearchParams({ kind, page: String(number) }).toString());
+  return layout('Customer activity', `<p><a href="/customers/${customer.id}">${escape(customer.name)}</a></p>
+    <form method="get" action="${path}">
+      <label>Show <select name="kind"><option value="all">All activity</option>
+        ${Object.entries(activityKinds).map(([key, label]) =>
+          `<option value="${key}"${kind === key ? ' selected' : ''}>${escape(label)}</option>`).join('')}
+      </select></label><button>Filter activity</button>
+    </form>
+    <section class="panel"><h2>History</h2>
+      ${rows.length ? `<ol>${rows.map(row => `<li>
+        <a href="/${row.kind}/${row.entity_id}">${escape(row.title)}</a>
+        · ${escape(activityTitle(row.kind, row))} · ${escape(formatEastern(row.at))}
+        ${row.actor ? ' · ' + escape(row.actor) : ''}
+      </li>`).join('')}</ol>` : '<p>No activity matches this page.</p>'}
+      <p>Page ${page}${page > 1 ? ` · <a href="${pageHref(page - 1)}">Newer</a>` : ''}
+      ${more && page < 9999 ? ` · <a href="${pageHref(page + 1)}">Older</a>` : ''}</p>
+    </section>`);
+}
+
+export function cleanerAssignmentPage(job) {
+  const current = job.state !== 'completed';
+  return layout(job.title, `<p><a href="/cleaner?day=${job.day}">Back to crew day</a></p>
+    <section class="panel"><h2>Assignment</h2>
+      <p>${job.day} · ${time(job.start)}–${time(job.end)} Eastern · ${escape(job.crew)}</p>
+      <p><span class="tag">${jobLabel(job.state)}</span>
+        ${job.acknowledgment ? ' · Acknowledged ' + escape(formatEastern(job.acknowledgment.acknowledged_at)) : ''}</p>
+      <p><strong>Site:</strong> ${escape(job.site?.reference ?? 'No saved site reference')}</p>
+      ${current && job.site?.access_notes ? `<p class="notes"><strong>Access:</strong> ${escape(job.site.access_notes)}</p>` : ''}
+      ${current && job.site?.service_notes ? `<p class="notes"><strong>Service instructions:</strong> ${escape(job.site.service_notes)}</p>` : ''}
+    </section>
+    ${preparationPanel(job.preparation)}${bookingAreasPanel(job.areas)}
+    <p><a href="/bookings/${job.id}/handoffs">Job handoffs</a> · ${job.handoffs} open</p>
+    <section class="panel"><h2>Assignment activity</h2>
+      ${job.events.length ? `<ol>${job.events.map(event => `<li>${escape(activityTitle('bookings', { label: event.kind }))}
+        · ${escape(formatEastern(event.occurred_at))}</li>`).join('')}</ol>` : '<p>No activity recorded.</p>'}
+    </section>`, { restricted: true });
+}
+
+export function openSlotsPage(filter, crews, days, error, quote) {
+  return layout('Find a crew opening', `
+    <p><a href="/dispatch?day=${filter.date}">Back to dispatch</a>
+    ${quote ? ` · Booking for <a href="/quotes/${quote.id}">${escape(quote.title)}</a>` : ''}</p>
+    ${error ? bookingError({ message: error }) : ''}
+    <form method="get" action="/open-slots">
+      ${quote ? `<input type="hidden" name="quote" value="${quote.id}">` : ''}
+      <div class="grid">
+        <label>Start looking on <input type="date" name="day" value="${filter.date}" required></label>
+        <label>Search period <select name="span">${[1, 3, 7].map(days =>
+          `<option value="${days}"${days === filter.span ? ' selected' : ''}>${days} ${days === 1 ? 'day' : 'days'}</option>`).join('')}</select></label>
+        <label>Duration <select name="duration">${serviceDurations.map(duration =>
+          `<option value="${duration}"${duration === filter.duration ? ' selected' : ''}>${duration} minutes</option>`).join('')}</select></label>
+        <label>Crew <select name="crew"><option value="">Any crew</option>
+          ${crews.map(crew => `<option value="${crew.id}"${crew.id === filter.crewId ? ' selected' : ''}>${escape(crew.name)}</option>`).join('')}
+        </select></label>
+        <label>Earliest start <input type="time" name="from" value="${escape(filter.from)}"></label>
+        <label>Latest start <input type="time" name="until" value="${escape(filter.until)}"></label>
+      </div>
+      <button>Find openings</button>
+    </form>
+    <p>Times are Eastern. Openings reflect the current calendar and may change before a booking is saved.</p>
+    ${days.map(day => `<section class="panel"><h2><a href="/dispatch?day=${day.day}">${day.day}</a></h2>
+      <p>${day.count} possible starts for a ${filter.duration}-minute job</p>
+      <div class="grid">${day.crews.map(crew => `<article><h3>${escape(crew.name)}</h3>
+        ${crew.starts.length ? `<ul class="slot-list">${crew.starts.map(start =>
+          (() => {
+            const label = time(start) + '–' + time(start + filter.duration);
+            const url = new URLSearchParams({ picked: '1', date: day.day, start: time(start),
+              duration: String(filter.duration), crewId: String(crew.id) });
+            return `<li>${quote ? `<a href="/quotes/${quote.id}?${escape(url.toString())}">${label}</a>` : label}</li>`;
+          })()).join('')}</ul>`
+          : '<p>No start times fit these filters.</p>'}
+      </article>`).join('')}</div></section>`).join('')}
+  `);
+}
+
+function neighboringJob(job, label) {
+  if (!job) return `<p>${label}: none</p>`;
+  return `<p>${label}: <a href="/bookings/${job.id}">${escape(job.title)}</a>
+    · ${time(job.start_minute)}–${time(job.end_minute)}${job.zone_name ? ' · ' + escape(job.zone_name) : ''}</p>`;
+}
+
+export function coverageTransferPage({ booking, quote, candidates, issue }, error) {
+  const target = '/bookings/' + booking.id;
+  return layout('Find replacement crew', `<p><a href="${target}">${escape(quote.title)}</a> ·
+    <a href="/dispatch?day=${booking.day}">Dispatch board</a></p>
+    ${error ? bookingError({ message: error }) : ''}
+    <section class="panel"><h2>Current assignment</h2>
+      <p>${booking.day} · ${time(booking.start_minute)}–${time(booking.end_minute)} Eastern · ${escape(booking.crew_name)}</p>
+      ${issue?.unavailable ? `<p><strong>${escape(issue.unavailable)}</strong></p>` : ''}
+    </section>
+    ${booking.job_state !== 'scheduled' ? '<p>Only scheduled jobs can be reassigned.</p>' : `
+      <h2>Crews with time available</h2>
+      <p>These crews can take the job without changing its time. Check neighboring jobs for travel before reassigning.</p>
+      ${candidates.length ? `<div class="grid">${candidates.map(crew => `<section class="panel">
+        <h3>${escape(crew.name)}</h3>
+        ${neighboringJob(crew.previous, 'Previous job')}${neighboringJob(crew.next, 'Next job')}
+        <form method="post" action="${target}/coverage">
+          <input type="hidden" name="version" value="${booking.version}">
+          <input type="hidden" name="crewId" value="${crew.id}">
+          <button>Assign to ${escape(crew.name)}</button>
+        </form></section>`).join('')}</div>` : '<p>No replacement crew can cover this time. Open the booking to choose another time.</p>'}
+    `}`);
 }

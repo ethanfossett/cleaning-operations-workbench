@@ -35,3 +35,12 @@ li{margin:.55rem 0}.tag{display:inline-block;background:#e3f0eb;padding:.16rem .
 .map-grid td{height:3rem;overflow-wrap:anywhere;vertical-align:top}
 .map-grid th:first-child{width:3.5rem}
 .file-preview{width:100%;max-height:16rem;object-fit:contain;background:#eef3f1;border-radius:.35rem}
+@media print{
+  header,.print-hide{display:none !important}
+  body,main{background:white;color:black;margin:0;padding:0}
+  .print-crew{border:0;padding:0}
+  .print-item{break-inside:avoid}
+  .print-crew + .print-crew{break-before:page}
+}
+.slot-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(7rem,1fr));gap:.3rem;padding:0;list-style:none}
+.slot-list li{border-radius:.3rem;background:#e3f0eb;padding:.25rem .4rem;margin:0}

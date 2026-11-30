@@ -1,3 +1,10 @@
+import { coverageTransfer, transferFields } from './coverage-transfer.js';
+import { clockField } from './properties.js';
+import { bookingQuoteId, findSlots, readSlotFilters, slotQuoteDefaults } from './open-slots.js';
+import { activityFilter } from './customer-activity.js';
+import { readSearch } from './record-search.js';
+import { packetFilters, workPacket } from './work-packet.js';
+import { coverageCsv, weeklyCoverage } from './weekly-coverage.js';
 import { demoDays, seedWorkbenchDays } from './demo-days.js';
 import { intakeFilters } from './intake.js';
 import { readJobFileUpload } from './job-files.js';
@@ -8,12 +15,12 @@ import { mkdirSync, readFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { scheduleDate, shiftDay } from './scheduling.js';
+import { bookingSlot, scheduleDate, shiftDay } from './scheduling.js';
 import { seedDemo } from './demo.js';
 import { dollarsToCents, InputError, rateVersion } from './pricing.js';
 import { Conflict, NotFound, openRepository } from './repository.js';
 import {
-  bookingPage, planningPage, recurringPage, cleanerPage, crewCalendarPage, crewsPage, customerPage, directory, dispatchBoardPage, invoicePage, invoicesPage, layout, quotePage, rateFormValues, catalogPage, jobFilesPage, demoDaysPage, requestListPage, requestDetailPage, requestNewPage, siteAreasPage,
+  bookingPage, planningPage, recurringPage, cleanerPage, crewCalendarPage, crewsPage, customerPage, directory, dispatchBoardPage, invoicePage, invoicesPage, layout, quotePage, rateFormValues, catalogPage, jobFilesPage, demoDaysPage, requestListPage, requestDetailPage, requestNewPage, siteAreasPage, handoffPage, handoffInboxPage, weeklyCoveragePage, readinessPage, workPacketPage, recordSearchPage, dayReviewPage, savedDayReviewPage, customerActivityPage, cleanerAssignmentPage, openSlotsPage, coverageTransferPage,
   ratesPage, schedulePage,
   quotesPage, settingsPage, todayPage, territoryPage, zonesPage, SERVICE_LABELS,
 } from './views.js';
@@ -104,6 +111,8 @@ export function app(file, { demo = false, workbenchDemo = false, now, staffFile,
         '<form method="post" action="/login"><label>Username <input name="name" autocomplete="username" required></label>' +
         '<label>Password <input type="password" name="password" autocomplete="current-password" required></label>' +
         '<button>Sign in</button></form>', { restricted: true }));
+      const cleanerAssignment = /^\/cleaner\/assignments\/([1-9]\d*)$/.exec(path);
+      const handoff = /^\/bookings\/([1-9]\d*)\/handoffs$/.exec(path);
       if (staff && path !== '/assets/app.css') {
         if (request.method === 'POST' && request.headers.origin !== 'http://' + request.headers.host) {
           return html(403, layout('Forbidden', '<p>Use the local app form.</p>', { restricted: true }));
@@ -123,7 +132,8 @@ export function app(file, { demo = false, workbenchDemo = false, now, staffFile,
           return redirect('/login');
         }
         if (account.role === 'cleaner' && !(
-          (request.method === 'GET' && path === '/cleaner') ||
+          (request.method === 'GET' && (path === '/cleaner' || cleanerAssignment)) ||
+          (handoff && ['GET', 'POST'].includes(request.method)) ||
           (request.method === 'POST' && ['/cleaner/acknowledge', '/cleaner/closeout'].includes(path)))) {
           return html(403, layout('Forbidden', '<p>This page requires dispatcher access.</p>', { restricted: true }));
         }
@@ -147,6 +157,8 @@ export function app(file, { demo = false, workbenchDemo = false, now, staffFile,
       const customer = /^\/customers\/(\d+)(?:\/(quotes|edit|contact))?$/.exec(path);
       const quote = /^\/quotes\/(\d+)(?:\/(revise|decision|book))?$/.exec(path);
       const recurring = /^\/quotes\/(\d+)\/recurring$/.exec(path);
+      const transfer = /^\/bookings\/([1-9]\d*)\/coverage$/.exec(path);
+      const readiness = /^\/bookings\/([1-9]\d*)\/readiness$/.exec(path);
       const jobFiles = /^\/bookings\/([1-9]\d*)\/files(?:\/([1-9]\d*)(\/remove)?)?$/.exec(path);
       const booking = /^\/bookings\/(\d+)(?:\/(reschedule|cancel|start|complete|interrupt|invoice|review-closeout))?$/.exec(path);
       const invoice = /^\/invoices\/(\d+)(?:\/(payment))?$/.exec(path);
@@ -230,6 +242,86 @@ export function app(file, { demo = false, workbenchDemo = false, now, staffFile,
         if (path === '/demo-days' && demo && workbenchDemo) {
           return html(200, demoDaysPage(demoDays));
         }
+        if (path === '/handoffs') {
+          const direction = url.searchParams.get('direction') ?? 'all';
+          const status = url.searchParams.get('status') ?? 'open';
+          if (!['all', 'dispatcher', 'cleaner'].includes(direction) || !['all', 'open', 'closed'].includes(status)) {
+            throw new InputError('Choose a valid handoff filter.');
+          }
+          const filters = { direction, status, query: (url.searchParams.get('q') ?? '').trim().slice(0, 80) };
+          return html(200, handoffInboxPage(repository.handoffInbox(filters), filters));
+        }
+        if (handoff) {
+          if (!account) return html(403, layout('Staff access required', ''));
+          return html(200, handoffPage(repository.handoffBoard(Number(handoff[1]), account), account));
+        }
+        const activity = /^\/customers\/([1-9]\d*)\/activity$/.exec(path);
+        if (activity) {
+          if (account?.role !== 'dispatcher') return html(403, layout('Dispatcher access required', ''));
+          const filter = activityFilter(url.searchParams);
+          return html(200, customerActivityPage(repository.customerActivity(Number(activity[1]), filter), filter));
+        }
+        if (cleanerAssignment) {
+          if (account?.role !== 'cleaner') return html(403, layout('Cleaner access required', ''));
+          return html(200, cleanerAssignmentPage(repository.cleanerAssignment(Number(cleanerAssignment[1]), account)));
+        }
+        if (path === '/dispatch/review') {
+          if (account?.role !== 'dispatcher') return html(403, layout('Dispatcher access required', ''));
+          const day = scheduleDate(url.searchParams.get('day') ?? today);
+          const id = url.searchParams.get('id');
+          if (id) {
+            if (!/^[1-9]\d{0,14}$/.test(id)) throw new InputError('Choose a valid review.');
+            return html(200, savedDayReviewPage(repository.dispatchReview(day, Number(id))));
+          }
+          return html(200, dayReviewPage(repository.reviewSummary(day)));
+        }
+        if (path === '/open-slots') {
+          const crews = repository.crews();
+          let filter;
+          let selectedQuote;
+          try {
+            const params = new URLSearchParams(url.searchParams);
+            if (params.has('quote')) {
+              selectedQuote = repository.quote(bookingQuoteId(params.get('quote')));
+              const defaults = slotQuoteDefaults(selectedQuote, repository.servicePreparations());
+              if (!params.has('duration')) params.set('duration', defaults.duration);
+              if (!params.has('from') && defaults.earliest != null) params.set('from', clockField(defaults.earliest));
+              if (!params.has('until') && defaults.latest != null) params.set('until', clockField(defaults.latest));
+            }
+            filter = readSlotFilters(params, today);
+            const days = findSlots(filter, date => repository.dayBoard(date), crews);
+            return html(200, openSlotsPage(filter, crews, days, undefined, selectedQuote));
+          } catch (error) {
+            if (!(error instanceof InputError)) throw error;
+            return html(400, openSlotsPage(filter ?? readSlotFilters(new URLSearchParams(), today),
+              crews, [], error.message, selectedQuote));
+          }
+        }
+        if (path === '/find') {
+          if (account?.role !== 'dispatcher') return html(403, layout('Dispatcher access required', ''));
+          const filters = readSearch(url.searchParams);
+          return html(200, recordSearchPage(filters, repository.searchRecords(filters)));
+        }
+        if (path === '/work-packet') {
+          if (account?.role !== 'dispatcher') return html(403, layout('Dispatcher access required', ''));
+          const filters = packetFilters(url.searchParams, today);
+          return html(200, workPacketPage(workPacket(repository, filters), repository.crews()));
+        }
+        if (path === '/coverage' || path === '/coverage.csv') {
+          const day = scheduleDate(url.searchParams.get('day') ?? today);
+          const selection = url.searchParams.get('crew') ?? '';
+          if (selection && !/^[1-9]\d*$/.test(selection)) throw new InputError('Choose a crew.');
+          const id = selection ? Number(selection) : undefined;
+          const report = weeklyCoverage(day, date => repository.dayBoard(date), id);
+          if (path.endsWith('.csv')) {
+            return response.writeHead(200, {
+              'Content-Type': 'text/csv; charset=utf-8',
+              'Content-Disposition': 'attachment; filename="crew-coverage-' + report.start + '.csv"',
+              'Cache-Control': 'private, no-store',
+            }).end(coverageCsv(report));
+          }
+          return html(200, weeklyCoveragePage(report, repository.crews(), id));
+        }
         if (path === '/dispatch') {
           const day = scheduleDate(url.searchParams.get('day') ?? today);
           const filter = url.searchParams.get('view') === 'issues' ? 'issues' : 'all';
@@ -241,6 +333,14 @@ export function app(file, { demo = false, workbenchDemo = false, now, staffFile,
           const week = Array.from({ length: 7 }, (_, offset) => shiftDay(day, offset - (weekday + 6) % 7))
             .filter(date => /^20/.test(date)).map(date => ({ date, jobs: repository.schedule(date) }));
           return html(200, schedulePage(day, repository.schedule(day), week, repository.crews()));
+        }
+        if (transfer) {
+          if (account?.role !== 'dispatcher') return html(403, layout('Dispatcher access required', ''));
+          return html(200, coverageTransferPage(coverageTransfer(repository, Number(transfer[1]))));
+        }
+        if (readiness) {
+          if (account?.role !== 'dispatcher') return html(403, layout('Dispatcher access required', ''));
+          return html(200, readinessPage(repository.readiness(Number(readiness[1]))));
         }
         if (jobFiles && !jobFiles[3]) {
           const id = Number(jobFiles[1]);
@@ -302,7 +402,17 @@ export function app(file, { demo = false, workbenchDemo = false, now, staffFile,
         }
         if (quote && !quote[2]) {
           const record = repository.quote(Number(quote[1]));
-          return html(200, quotePage(record, repository.customer(record.customer_id), null, repository.crews(), repository.servicePreparations()));
+          let selection;
+          if (url.searchParams.has('picked')) {
+            const inputs = Object.fromEntries(url.searchParams);
+            const slot = bookingSlot(inputs);
+            if (!repository.crews().some(crew => String(crew.id) === inputs.crewId)) {
+              throw new InputError('Choose an existing crew.');
+            }
+            selection = { date: slot.date, start: clockField(slot.start), duration: slot.end - slot.start, crewId: inputs.crewId };
+          }
+          return html(200, quotePage(record, repository.customer(record.customer_id), null, repository.crews(),
+            repository.servicePreparations(), selection));
         }
       }
       if (request.method === 'POST') {
@@ -385,10 +495,7 @@ export function app(file, { demo = false, workbenchDemo = false, now, staffFile,
           const fields = await form(request);
           const day = scheduleDate(fields.day);
           try {
-            if (fields.action === 'hours') repository.saveCrewHours(id, fields);
-            else if (fields.action === 'time-off') repository.addCrewTimeOff(id, fields);
-            else if (fields.action === 'remove-time-off') repository.removeCrewTimeOff(id, Number(fields.block), day);
-            else throw new InputError('Choose a calendar action.');
+            repository.changeCrewCalendar(id, fields, account?.name);
           } catch (error) {
             if (!(error instanceof InputError)) throw error;
             return html(400, crewCalendarPage(repository.crewCalendar(id, day), error.message));
@@ -436,6 +543,56 @@ export function app(file, { demo = false, workbenchDemo = false, now, staffFile,
             return requestDetail(id, statusOf(error), error.message, inputs);
           }
           return redirect('/requests/' + id);
+        }
+        if (handoff) {
+          if (!account) return html(403, layout('Staff access required', ''));
+          const id = Number(handoff[1]);
+          const fields = await form(request);
+          try {
+            repository.changeHandoff(id, fields, account);
+          } catch (error) {
+            if (!(error instanceof InputError || error instanceof Conflict)) throw error;
+            return html(statusOf(error), handoffPage(repository.handoffBoard(id, account), account, error.message, fields));
+          }
+          return redirect(path);
+        }
+        if (path === '/dispatch/review') {
+          if (account?.role !== 'dispatcher') return html(403, layout('Dispatcher access required', ''));
+          const fields = await form(request);
+          const day = scheduleDate(fields.day);
+          try {
+            const id = repository.recordDispatchReview(day, fields, account.name);
+            return redirect('/dispatch/review?' + new URLSearchParams({ day, id }));
+          } catch (error) {
+            if (!(error instanceof InputError || error instanceof Conflict)) throw error;
+            return html(statusOf(error), dayReviewPage(repository.reviewSummary(day), error.message, fields.notes));
+          }
+        }
+        if (transfer) {
+          if (account?.role !== 'dispatcher') return html(403, layout('Dispatcher access required', ''));
+          const id = Number(transfer[1]);
+          const fields = await form(request);
+          try {
+            const { version, slot } = transferFields(repository.booking(id), fields);
+            repository.changeBooking(id, version, slot, false, account.name);
+          } catch (error) {
+            if (!(error instanceof InputError || error instanceof Conflict)) throw error;
+            return html(statusOf(error), coverageTransferPage(coverageTransfer(repository, id), error.message));
+          }
+          return redirect('/bookings/' + id);
+        }
+        if (readiness) {
+          if (account?.role !== 'dispatcher') return html(403, layout('Dispatcher access required', ''));
+          const id = Number(readiness[1]);
+          const fields = await form(request);
+          try {
+            repository.saveReadiness(id, Number(fields.version), fields, account.name);
+          } catch (error) {
+            if (!(error instanceof InputError || error instanceof Conflict)) throw error;
+            return html(statusOf(error), readinessPage(repository.readiness(id), error.message,
+              error instanceof InputError ? fields : undefined));
+          }
+          return redirect(path);
         }
         if (jobFiles) {
           if (account?.role !== 'dispatcher') return html(403, layout('Dispatcher access required', ''));

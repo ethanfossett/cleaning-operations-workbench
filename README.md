@@ -301,3 +301,22 @@ Sign in as the demo dispatcher and open
 [Demo operating days](http://127.0.0.1:3000/demo-days). It links to a crew
 callout, a crowded route, overlapping turnovers, a commercial walkthrough,
 and a large move-out.
+
+## Daily dispatch tools
+
+Open **Dispatch** to find a crew opening, review weekly coverage, prepare
+a printable work packet, or save a snapshot of the day's assignments.
+The crew calendar supports one-date overrides in addition to weekly hours
+and time-off blocks. When a booking needs a replacement crew, open **Find
+replacement crew** to see who can take its existing slot. The app rechecks
+availability when you save.
+
+Use **Readiness** on a booking to record access, scope, supplies, and arrival
+checks. If you mark a blocker or change a reviewed booking, the Dispatch
+board flags it for follow-up. A day review records a copy of the board, and
+if the board changes before you save, it asks you to check the latest day.
+
+Cleaners can open their individual assignments and post questions in
+**Job handoffs**. Dispatch resolves them from the inbox on the Dispatch
+page. Use **Find** to locate related records and **Customer activity** to
+see a customer's intake, quotes, bookings, and invoices together.
