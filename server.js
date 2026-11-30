@@ -10,9 +10,9 @@ import { seedDemo } from './demo.js';
 import { dollarsToCents, InputError, rateVersion } from './pricing.js';
 import { Conflict, NotFound, openRepository } from './repository.js';
 import {
-  bookingPage, planningPage, recurringPage, cleanerPage, crewsPage, customerPage, directory, invoicePage, invoicesPage, layout, quotePage, rateFormValues,
+  bookingPage, planningPage, recurringPage, cleanerPage, crewCalendarPage, crewsPage, customerPage, directory, invoicePage, invoicesPage, layout, quotePage, rateFormValues,
   ratesPage, schedulePage,
-  quotesPage, settingsPage, todayPage, SERVICE_LABELS,
+  quotesPage, settingsPage, todayPage, zonesPage, SERVICE_LABELS,
 } from './views.js';
 
 const stylesheet = readFileSync(new URL('./app.css', import.meta.url));
@@ -122,8 +122,9 @@ export function app(file, { demo = false, now, staffFile, accounts = [] } = {}) 
           return html(403, layout('Forbidden', '<p>This page requires dispatcher access.</p>', { restricted: true }));
         }
       }
+      const crewCalendar = /^\/crews\/([1-9]\d*)\/calendar$/.exec(path);
       const scenarioPath = /^\/planning(?:\/(new|[1-9]\d{0,14}))?$/.exec(path);
-      const customer = /^\/customers\/(\d+)(?:\/(quotes|edit))?$/.exec(path);
+      const customer = /^\/customers\/(\d+)(?:\/(quotes|edit|contact))?$/.exec(path);
       const quote = /^\/quotes\/(\d+)(?:\/(revise|decision|book))?$/.exec(path);
       const recurring = /^\/quotes\/(\d+)\/recurring$/.exec(path);
       const booking = /^\/bookings\/(\d+)(?:\/(reschedule|cancel|start|complete|interrupt|invoice|review-closeout))?$/.exec(path);
@@ -184,6 +185,11 @@ export function app(file, { demo = false, now, staffFile, accounts = [] } = {}) 
           return html(200, recurringPage(record, repository.crews(), preview, fields));
         }
         if (path === '/quotes') return html(200, quotesPage(repository.listQuotes(), time));
+        if (crewCalendar) {
+          const day = scheduleDate(url.searchParams.get('day') ?? today);
+          return html(200, crewCalendarPage(repository.crewCalendar(Number(crewCalendar[1]), day)));
+        }
+        if (path === '/zones') return html(200, zonesPage(repository.zones()));
         if (path === '/crews') return html(200, crewsPage(repository.crews()));
         if (path === '/settings') return html(200, settingsPage());
         if (path === '/schedule') {
@@ -232,7 +238,10 @@ export function app(file, { demo = false, now, staffFile, accounts = [] } = {}) 
         if (customer && !customer[2]) {
           const id = Number(customer[1]);
           return html(200, customerPage(repository.customer(id), repository.customerQuotes(id), repository.customerBookings(id),
-            repository.locations(id), repository.customerInvoices(id)));
+            repository.locations(id), repository.customerInvoices(id), {
+              zones: repository.zones(), contact: repository.customerContact(id),
+              changes: Object.fromEntries(repository.locations(id).map(site => [site.id, repository.locationHistory(id, site.id)])),
+            }));
         }
         if (quote && !quote[2]) {
           const record = repository.quote(Number(quote[1]));
@@ -314,6 +323,35 @@ export function app(file, { demo = false, now, staffFile, accounts = [] } = {}) 
           repository.acknowledgeJob(crewId, Number(fields.bookingId), Number(fields.version));
           return redirect('/cleaner?' + new URLSearchParams({ crew: crewId, day: repository.booking(Number(fields.bookingId)).day }));
         }
+        if (crewCalendar) {
+          const id = Number(crewCalendar[1]);
+          const fields = await form(request);
+          const day = scheduleDate(fields.day);
+          try {
+            if (fields.action === 'hours') repository.saveCrewHours(id, fields);
+            else if (fields.action === 'time-off') repository.addCrewTimeOff(id, fields);
+            else if (fields.action === 'remove-time-off') repository.removeCrewTimeOff(id, Number(fields.block), day);
+            else throw new InputError('Choose a calendar action.');
+          } catch (error) {
+            if (!(error instanceof InputError)) throw error;
+            return html(400, crewCalendarPage(repository.crewCalendar(id, day), error.message));
+          }
+          return redirect(path + '?day=' + encodeURIComponent(day));
+        }
+        if (path === '/zones') {
+          try {
+            repository.addZone(await form(request));
+          } catch (error) {
+            if (!(error instanceof InputError)) throw error;
+            return html(400, zonesPage(repository.zones(), error.message));
+          }
+          return redirect('/zones');
+        }
+        if (customer?.[2] === 'contact') {
+          const id = Number(customer[1]);
+          repository.updateContact(id, await form(request));
+          return redirect('/customers/' + id);
+        }
         if (path === '/crews') {
           try {
             repository.addCrew(await form(request));
@@ -328,8 +366,8 @@ export function app(file, { demo = false, now, staffFile, accounts = [] } = {}) 
         if (location) {
           const id = Number(location[1]);
           const fields = await form(request);
-          if (location[2]) repository.editLocation(id, Number(location[2]), fields);
-          else repository.addLocation(id, fields);
+          if (location[2]) repository.editLocation(id, Number(location[2]), fields, account?.name);
+          else repository.addLocation(id, fields, account?.name);
           return redirect('/customers/' + id);
         }
         if (customer?.[2] === 'edit') {

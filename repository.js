@@ -1,3 +1,5 @@
+import { openAvailability } from './availability.js';
+import { migrateProperties, openProperties } from './properties.js';
 import { openPlanning } from './planning.js';
 import { CLOSEOUT_CHECKS, migrateCloseouts } from './closeouts.js';
 import { recurringSlots } from './recurrence.js';
@@ -120,6 +122,9 @@ export function openRepository(file, { now = () => new Date() } = {}) {
   `);
 
   migrateOperations(db);
+  migrateProperties(db);
+  const properties = openProperties(db, clock);
+  const availability = openAvailability(db);
 
   db.exec(`
     CREATE TABLE IF NOT EXISTS recurring_plans (
@@ -272,7 +277,10 @@ export function openRepository(file, { now = () => new Date() } = {}) {
   }
 
   function locations(id) {
-    return db.prepare('SELECT * FROM service_locations WHERE customer_id = ? ORDER BY is_default DESC, id').all(id);
+    return db.prepare(`SELECT l.*, p.zone_id, p.arrival_from, p.arrival_until, z.name AS zone_name
+      FROM service_locations l LEFT JOIN property_profiles p ON p.location_id = l.id
+      LEFT JOIN service_zones z ON z.id = p.zone_id
+      WHERE l.customer_id = ? ORDER BY l.is_default DESC, l.id`).all(id);
   }
 
   function addLocation(id, fields, isDefault = 0) {
@@ -340,6 +348,8 @@ export function openRepository(file, { now = () => new Date() } = {}) {
   }
 
   function requireAvailable(slot, crewId, ignoreId = 0) {
+    const reason = availability.reason(crewId, slot);
+    if (reason) throw new Conflict(reason);
     if (overlappingJob(slot, crewId, ignoreId)) {
       throw new Conflict('That time overlaps another scheduled job for this crew.');
     }
@@ -383,7 +393,8 @@ export function openRepository(file, { now = () => new Date() } = {}) {
       const visit = plan && db.prepare(`SELECT v.id, b.id AS booking_id, b.job_state
         FROM recurring_visits v LEFT JOIN dispatch_bookings b ON b.recurring_visit_id = v.id
         WHERE v.plan_id = ? AND v.day = ?`).get(plan.id, slot.date);
-      return { ...slot, visit, conflict: !visit?.booking_id && Boolean(overlappingJob(slot, assigned.id)) };
+      return { ...slot, visit, conflict: !visit?.booking_id &&
+        Boolean(availability.reason(assigned.id, slot) || overlappingJob(slot, assigned.id)) };
     });
     return { record, plan, values, assigned, visits };
   }
@@ -588,6 +599,31 @@ export function openRepository(file, { now = () => new Date() } = {}) {
         }
       });
     },
+    crewCalendar(id, day) {
+      const assigned = crew(id);
+      const date = scheduleDate(day);
+      const jobs = this.schedule(date).filter(job => job.crew_id === assigned.id);
+      return {
+        crew: assigned, date, week: availability.week(assigned.id),
+        day: availability.day(assigned.id, date),
+        openings: availability.openings(assigned.id, date, jobs),
+        jobs: jobs.map(job => ({
+          ...job,
+          risk: job.job_state === 'scheduled' ? availability.reason(assigned.id, {
+            date, start: job.start_minute, end: job.end_minute,
+          }) : null,
+        })),
+      };
+    },
+    saveCrewHours(id, fields) {
+      return transaction(() => availability.saveHours(crew(id).id, fields));
+    },
+    addCrewTimeOff(id, fields) {
+      return transaction(() => availability.addTimeOff(crew(id).id, fields));
+    },
+    removeCrewTimeOff(id, block, day) {
+      return transaction(() => availability.removeTimeOff(crew(id).id, block, day));
+    },
     crews() {
       return db.prepare('SELECT * FROM crews ORDER BY id').all();
     },
@@ -633,14 +669,34 @@ export function openRepository(file, { now = () => new Date() } = {}) {
           .run(id, expected, crewId, clock().toISOString());
       });
     },
-    locations,
-    addLocation(id, fields) {
+    zones: properties.zones,
+    addZone(fields) {
+      return transaction(() => properties.addZone(fields));
+    },
+    customerContact(id) {
+      customer(id);
+      return properties.contact(id);
+    },
+    updateContact(id, fields) {
       return transaction(() => {
         customer(id);
-        return addLocation(id, fields);
+        properties.saveContact(id, fields);
       });
     },
-    editLocation(id, locationId, fields) {
+    locations,
+    locationHistory(id, locationId) {
+      if (!locations(id).some(item => item.id === locationId)) throw new NotFound('Service location not found.');
+      return properties.history(locationId);
+    },
+    addLocation(id, fields, actor) {
+      return transaction(() => {
+        customer(id);
+        const locationId = addLocation(id, fields);
+        properties.saveProfile(locationId, fields, actor);
+        return locationId;
+      });
+    },
+    editLocation(id, locationId, fields, actor) {
       const reference = requiredText(fields.reference, 'Site reference');
       const access = note(fields.access ?? '');
       const notes = note(fields.notes ?? '');
@@ -649,6 +705,9 @@ export function openRepository(file, { now = () => new Date() } = {}) {
         if (!location) throw new NotFound('Service location not found.');
         db.prepare('UPDATE service_locations SET reference = ?, access_notes = ?, service_notes = ? WHERE id = ?')
           .run(reference, access, notes, locationId);
+        if (['zoneId', 'arrivalFrom', 'arrivalUntil'].some(key => Object.hasOwn(fields, key))) {
+          properties.saveProfile(locationId, fields, actor);
+        }
         if (location.is_default) {
           db.prepare('UPDATE customers SET reference = ? WHERE id = ?').run(reference, id);
           db.prepare(`INSERT INTO customer_details VALUES (?, ?, ?) ON CONFLICT(customer_id)

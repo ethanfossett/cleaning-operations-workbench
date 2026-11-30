@@ -243,3 +243,21 @@ the plan and recheck to book the missing visit. Repeating confirmation keeps
 existing visits, including visits moved or cancelled individually. Pause
 stops confirmation of additional visits in this batch while leaving existing
 bookings in place. Plans cover four occurrences and do not extend automatically.
+
+## Contacts and service zones
+
+Open a customer to save email, phone, and a preferred contact method. Use
+**Zones** to create dispatch regions, then select a zone while editing a
+service location. Each location can have its own preferred arrival window.
+The location page records changes to its zone and arrival window. These are
+staff records and arrival preferences are advisory.
+
+## Crew availability
+
+In **Crews**, open a crew calendar to edit weekly working hours and record a
+break or time off on a date. The calendar shows the crew's jobs, open time,
+and jobs affected by a change in availability. Move affected bookings through
+the normal booking screen. Booking, rescheduling, and recurring confirmation
+all check working hours and time off before saving. Existing bookings stay on
+the schedule until dispatch moves or cancels them. Crews without a custom
+schedule retain the default 8 AM–6 PM working hours.

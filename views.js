@@ -1,3 +1,4 @@
+import { clockField } from './properties.js';
 import { forecastLengths, planningGroups } from './planning.js';
 import { CLOSEOUT_CHECKS } from './closeouts.js';
 import { formatEastern, isExpired } from './expiration.js';
@@ -18,7 +19,7 @@ export function layout(title, content, { restricted = false } = {}) {
   <link rel="stylesheet" href="/assets/app.css">
   ${restricted ? '<header><strong>AYC Operations</strong></header>' : `<header><a class="brand" href="/today">AYC Operations</a><nav aria-label="Main navigation">
     <a href="/today">Today</a><a href="/customers">Customers</a><a href="/quotes">Quotes</a><a href="/invoices">Invoices</a>
-    <a href="/schedule">Schedule</a><a href="/crews">Crews</a><a href="/cleaner">Cleaner</a><a href="/planning">Planning</a><a href="/settings">Settings</a>
+    <a href="/schedule">Schedule</a><a href="/crews">Crews</a><a href="/cleaner">Cleaner</a><a href="/zones">Zones</a><a href="/planning">Planning</a><a href="/settings">Settings</a>
   </nav><form method="post" action="/logout"><button>Sign out</button></form></header>`}
   <main><h1>${escape(title)}</h1>${content}</main></html>`;
 }
@@ -49,22 +50,37 @@ function scopeFields(scope = {}) {
     value="${escape(scope.bathrooms ?? 1)}"></label>`;
 }
 
-function locationForm(customerId, location) {
+function locationForm(customerId, location, zones) {
   const suffix = location ? '/' + location.id : '';
   return `<form method="post" action="/customers/${customerId}/locations${suffix}">
     <label>Site reference <input name="reference" required maxlength="80" value="${escape(location?.reference ?? '')}"></label>
     <label>Access instructions <textarea name="access" maxlength="500">${escape(location?.access_notes ?? '')}</textarea></label>
     <label>Service notes <textarea name="notes" maxlength="500">${escape(location?.service_notes ?? '')}</textarea></label>
+    <label>Service zone <select name="zoneId"><option value="">Unassigned</option>
+    ${zones.map(zone => `<option value="${zone.id}"${zone.id === location?.zone_id ? ' selected' : ''}>
+      ${escape(zone.name)}</option>`).join('')}</select></label>
+    <label>Preferred earliest arrival <input type="time" name="arrivalFrom" value="${clockField(location?.arrival_from)}"></label>
+    <label>Preferred latest arrival <input type="time" name="arrivalUntil" value="${clockField(location?.arrival_until)}"></label>
     <button>${location ? 'Save location' : 'Add location'}</button></form>`;
 }
 
-export function customerPage(customer, quotes, bookings = [], locations = [], invoices = []) {
+export function customerPage(customer, quotes, bookings = [], locations = [], invoices = [], { zones = [], contact = {}, changes = {} } = {}) {
   const rows = quotes.map(quote => `<li><a href="/quotes/${quote.id}">${escape(quote.title)}</a>
     · ${escape(quote.status)} · Revision ${quote.current_revision}</li>`).join('');
   return layout(customer.name, `<p>Site reference: ${escape(customer.reference)}</p>
     <div class="grid"><section class="panel"><h2>Service details</h2>
     <p><strong>Access instructions</strong></p><p class="notes">${escape(customer.access_notes || 'None recorded.')}</p>
     <p><strong>Service notes</strong></p><p class="notes">${escape(customer.service_notes || 'None recorded.')}</p>
+    <details><summary>Contact details${contact.preference && contact.preference !== 'none' ? ' · ' + escape(contact.preference) : ''}</summary>
+      <form method="post" action="/customers/${customer.id}/contact">
+        <label>Email <input name="email" type="email" maxlength="160" value="${escape(contact.email ?? '')}"></label>
+        <label>Phone <input name="phone" type="tel" maxlength="32" value="${escape(contact.phone ?? '')}"></label>
+        <label>Preferred contact <select name="preference">
+          ${[['none', 'No preference'], ['email', 'Email'], ['phone', 'Phone']].map(([value, label]) =>
+            `<option value="${value}"${contact.preference === value ? ' selected' : ''}>${label}</option>`).join('')}
+        </select></label>
+        <button>Save contact details</button>
+      </form></details>
     <details><summary>Edit customer and service details</summary>
     <form method="post" action="/customers/${customer.id}/edit">
     <label>Name <input name="name" required maxlength="80" value="${escape(customer.name)}"></label>
@@ -77,8 +93,12 @@ export function customerPage(customer, quotes, bookings = [], locations = [], in
     <h2>Quote history</h2>${rows ? `<ul>${rows}</ul>` : '<p>No quotes yet.</p>'}
     <h2>Service locations</h2>
     ${locations.map(location => `<details><summary>${escape(location.reference)}${location.is_default ? ' · Default' : ''}</summary>
-      ${locationForm(customer.id, location)}</details>`).join('')}
-    <details><summary>Add a service location</summary>${locationForm(customer.id)}</details>
+      ${locationForm(customer.id, location, zones)}
+      ${changes[location.id]?.length ? `<h3>Routing changes</h3><ul>${changes[location.id].map(change =>
+        `<li>${escape(change.detail)} · ${escape(formatEastern(change.occurred_at))}
+          ${change.actor ? ' · ' + escape(change.actor) : ''}</li>`).join('')}</ul>` : ''}
+      </details>`).join('')}
+    <details><summary>Add a service location</summary>${locationForm(customer.id, undefined, zones)}</details>
     <h2>New quote</h2><form method="post" action="/customers/${customer.id}/quotes">
     <label>Job title <input name="title" required maxlength="80"></label>
     ${locations.length ? `<label>Service location <select name="locationId">${locations.map(location =>
@@ -429,7 +449,7 @@ export function settingsPage() {
 export function crewsPage(crews, error) {
   return layout('Crews', `${error ? bookingError({ message: error }) : ''}
     <section class="panel"><h2>Crew roster</h2><ul>${crews.map(crew =>
-      `<li>${escape(crew.name)} · Crew ID ${crew.id}</li>`).join('')}</ul></section>
+      `<li><a href="/crews/${crew.id}/calendar">${escape(crew.name)}</a> · Crew ID ${crew.id}</li>`).join('')}</ul></section>
     <form method="post" action="/crews"><label>Crew name <input name="name" maxlength="80" required></label>
       <button>Add crew</button></form>`);
 }
@@ -540,4 +560,65 @@ export function planningPage(scenarios, { editing, id, action, fields, error, fo
       <p>A two-person crew working two hours uses four person-hours. A repeat visit happens
       after the first clean and has its own price, time and supplies assumptions.</p>
     </details>`);
+}
+
+export function zonesPage(zones, error) {
+  return layout('Service zones', `<p>Group properties for dispatch using a short zone name.
+    Choose a zone on the customer’s service location.</p>
+    ${error ? bookingError({ message: error }) : ''}
+    <section class="panel"><h2>Zones</h2>${zones.length ? `<ul>${zones.map(zone =>
+      `<li><strong>${escape(zone.name)}</strong>${zone.description ? ' · ' + escape(zone.description) : ''}</li>`
+    ).join('')}</ul>` : '<p>No zones added yet.</p>'}</section>
+    <form method="post" action="/zones">
+      <label>Zone name <input name="name" required maxlength="80"></label>
+      <label>Description <textarea name="description" maxlength="500"></textarea></label>
+      <button>Add zone</button>
+    </form>`);
+}
+
+export function crewCalendarPage(calendar, error) {
+  const { crew, date, day, week, jobs, openings } = calendar;
+  const path = '/crews/' + crew.id + '/calendar';
+  const dayField = `<input type="hidden" name="day" value="${escape(date)}">`;
+  return layout(crew.name + ' calendar', `
+    <p><a href="/crews">Crew roster</a> · <a href="/schedule?day=${escape(date)}">Day schedule</a></p>
+    ${error ? bookingError({ message: error }) : ''}
+    <form method="get" action="${path}"><label>Calendar date
+      <input type="date" name="day" value="${escape(date)}" required></label><button>Open day</button>
+    </form>
+    <div class="grid">
+      <section class="panel"><h2>Jobs and openings</h2>
+        <p>${day.opens === day.closes ? 'Crew is off' : time(day.opens) + '–' + time(day.closes)} · Eastern</p>
+        ${jobs.length ? `<ul>${jobs.map(job => `<li><a href="/bookings/${job.id}">${escape(job.title)}</a>
+          · ${time(job.start_minute)}–${time(job.end_minute)} · ${jobLabel(job.job_state)}
+          ${job.risk ? `<strong class="tag">${escape(job.risk)}</strong>` : ''}</li>`).join('')}</ul>` : '<p>No jobs that day.</p>'}
+        <h3>Open time</h3>${openings.length ? `<ul>${openings.map(window =>
+          `<li>${time(window.start)}–${time(window.end)}</li>`).join('')}</ul>` : '<p>No open time.</p>'}
+      </section>
+      <section class="panel"><h2>Time off and breaks</h2>
+      ${day.blocks.length ? day.blocks.map(block => `<form method="post" action="${path}">
+        ${dayField}<input type="hidden" name="block" value="${block.id}">
+        <p>${time(block.starts)}–${time(block.ends)} · ${escape(block.reason)}</p>
+        <button name="action" value="remove-time-off">Remove block</button>
+      </form>`).join('') : '<p>No time off recorded.</p>'}
+      <form method="post" action="${path}">
+        ${dayField}
+        <label><input type="checkbox" name="fullDay" value="yes"> All day</label>
+        <label>Start <input type="time" name="from"></label>
+        <label>End <input type="time" name="until"></label>
+        <label>Reason <input name="reason" maxlength="200" required></label>
+        <button name="action" value="time-off">Add time off</button>
+      </form></section>
+    </div>
+    <section class="panel"><h2>Weekly hours</h2>
+      <p>Updating hours preserves existing bookings and marks affected jobs on their calendars.</p>
+      <div class="grid">${week.map(item => `<form method="post" action="${path}">
+        ${dayField}<input type="hidden" name="weekday" value="${item.index}">
+        <h3>${escape(item.label)}</h3>
+        <label><input type="checkbox" name="closed" value="yes"${item.opens === item.closes ? ' checked' : ''}> off</label>
+        <label>Opens <input type="time" name="from" value="${clockField(item.opens)}"></label>
+        <label>Closes <input type="time" name="until" value="${clockField(item.closes)}"></label>
+        <button name="action" value="hours">Save ${escape(item.label)}</button>
+      </form>`).join('')}</div>
+    </section>`);
 }
